@@ -1,17 +1,29 @@
 """FastAPI entrypoint for Vercel Python serverless functions."""
 
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.config import get_settings
+from api.database import init_db, is_sqlite
+from api.routers.auth import router as auth_router
 from api.routers.health import router as health_router
 
 settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if is_sqlite:
+        init_db()
+    yield
+
 
 app = FastAPI(
     title="AI Product Label Analyzer API",
     version="0.1.0",
     description="Deterministic nutrition scoring, allergen detection, scan history, and knowledge caching.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -27,3 +39,4 @@ app.add_middleware(
 )
 
 app.include_router(health_router)
+app.include_router(auth_router)

@@ -1,10 +1,11 @@
 from fastapi.testclient import TestClient
 
-from api.index import app
 
-
-def test_health_endpoint() -> None:
-    client = TestClient(app)
+def test_health_endpoint(client: TestClient) -> None:
     resp = client.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "service": "ai-product-label-analyzer"}
+    assert resp.json() == {
+        "status": "ok",
+        "service": "ai-product-label-analyzer",
+        "database": "connected",
+    }
