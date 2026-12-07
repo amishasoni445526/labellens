@@ -237,6 +237,24 @@ SEED_KNOWLEDGE: dict[str, dict[str, str]] = {
         "explanation": "Purified water used as a solvent, hydration medium, or beverage base.",
         "health_concerns": "None.",
     },
+    "almonds": {
+        "display_name": "Almonds",
+        "category": "tree nut / whole food",
+        "explanation": "Nutrient-dense tree nuts rich in vitamin E, healthy monounsaturated fats, and protein.",
+        "health_concerns": "Major tree nut allergen; unsafe for individuals with nut allergies.",
+    },
+    "peanuts": {
+        "display_name": "Peanuts",
+        "category": "legume / allergen",
+        "explanation": "Protein- and fat-rich legumes widely used in snacks, bars, and spreads.",
+        "health_concerns": "Major food allergen capable of causing severe anaphylactic reactions.",
+    },
+    "butter": {
+        "display_name": "Butter",
+        "category": "dairy fat",
+        "explanation": "Dairy fat churned from milk cream, used for richness and flaky pastry texture.",
+        "health_concerns": "Contains milk allergen and high saturated fat.",
+    },
 }
 
 # Alias map so INS / E-code variants resolve cleanly to the same seed entry
