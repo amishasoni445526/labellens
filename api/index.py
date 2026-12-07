@@ -8,6 +8,8 @@ from api.config import get_settings
 from api.database import init_db, is_sqlite
 from api.routers.auth import router as auth_router
 from api.routers.health import router as health_router
+from api.routers.ingredients import router as ingredients_router
+from api.routers.scans import router as scans_router
 
 settings = get_settings()
 
@@ -40,3 +42,5 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(auth_router)
+app.include_router(scans_router)
+app.include_router(ingredients_router)
