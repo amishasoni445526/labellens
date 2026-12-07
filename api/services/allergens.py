@@ -19,6 +19,7 @@ ALLERGEN_SYNONYMS: dict[str, list[str]] = {
         "almond", "almonds", "cashew", "cashews", "walnut", "walnuts", "hazelnut",
         "hazelnuts", "pistachio", "pistachios", "pecan", "pecans", "macadamia",
         "brazil nut", "pine nut", "marzipan", "praline", "tree nut", "tree nuts",
+        "treenut", "treenuts",
     ],
     "Soy": [
         "soy", "soya", "soybean", "soybeans", "soy lecithin", "soya lecithin",

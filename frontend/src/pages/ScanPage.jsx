@@ -58,7 +58,11 @@ export default function ScanPage() {
       setPreviewUrl(compressed.previewUrl);
 
       setStage('ocr');
-      const ocr = await extractLabelText(compressed.ocrDataUrl, (pct) => setOcrProgress(pct));
+      const ocr = await extractLabelText(
+        compressed.ocrDataUrl,
+        (pct) => setOcrProgress(pct),
+        compressed.ocrInvertedUrl
+      );
       setRawText(ocr.rawText);
       setOcrConfidence(ocr.confidence);
       setLowConfidence(ocr.isLowConfidence);

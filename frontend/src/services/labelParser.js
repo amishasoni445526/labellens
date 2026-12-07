@@ -61,16 +61,16 @@ export function parseLabelText(rawText) {
   }
   const ingredients = splitIngredientsList(ingredientsBlock);
 
-  // Extract nutrition metrics
-  const energyKcal = matchNumber(text, /(?:energy|calories)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*k?cal/i);
-  const energyKj = matchNumber(text, /energy\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*kj/i);
-  const sugarsG = matchNumber(text, /(?:total\s*)?sugars?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*g/i);
-  const satFatG = matchNumber(text, /saturated\s*fat(?:ty\s*acids)?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*g/i);
-  const transFatG = matchNumber(text, /trans\s*fat(?:ty\s*acids)?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*g/i);
-  const sodiumMg = matchNumber(text, /sodium\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*mg/i);
-  const saltG = matchNumber(text, /salt\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*g/i);
-  const fibreG = matchNumber(text, /(?:dietary\s*)?fib(?:er|re)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*g/i);
-  const proteinG = matchNumber(text, /protein\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*g/i);
+  // Extract nutrition metrics (handles multi-column Per 100g | Per Serve tables by taking first column)
+  const energyKcal = matchNumber(text, /(?:energy|calories)[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*k?cal/i);
+  const energyKj = matchNumber(text, /energy[\s\S]{0,35}?(\d+(?:\.\d+)?)\s*kj/i);
+  const sugarsG = matchNumber(text, /(?:total\s*)?sugars?[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
+  const satFatG = matchNumber(text, /saturated\s*fat(?:ty\s*acids)?[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
+  const transFatG = matchNumber(text, /trans\s*fat(?:ty\s*acids)?[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
+  const sodiumMg = matchNumber(text, /sodium[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*mg/i);
+  const saltG = matchNumber(text, /salt[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
+  const fibreG = matchNumber(text, /(?:dietary\s*)?fib(?:er|re)[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
+  const proteinG = matchNumber(text, /protein[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
 
   return {
     serving_size: servingSize,
