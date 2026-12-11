@@ -21,7 +21,14 @@ class User(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    username: Mapped[str | None] = mapped_column(String(50), unique=True, index=True, nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    gender: Mapped[str] = mapped_column(String(32), nullable=False, default="prefer_not_to_say")
+    weight_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
+    height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fitness_goal: Mapped[str] = mapped_column(String(60), nullable=False, default="general_wellness")
+    medical_conditions_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    custom_health_notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     scans: Mapped[list["Scan"]] = relationship(
@@ -46,6 +53,7 @@ class Scan(Base):
     score_grade: Mapped[str] = mapped_column(String(2), nullable=False, default="C")
     score_breakdown_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     allergens_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    health_report_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True, nullable=False
     )

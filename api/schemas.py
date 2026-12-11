@@ -1,13 +1,24 @@
 """Pydantic v2 request and response schemas for validation and serialization."""
 
 from datetime import datetime
+import re
 from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 
-class AuthCredentials(BaseModel):
+USERNAME_RE = re.compile(r"^[a-zA-Z0-9_]{3,30}$")
+
+
+class RegisterPayload(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
+    username: str | None = Field(default=None, min_length=3, max_length=30)
     password: str = Field(..., min_length=8, max_length=128)
+    gender: str = Field(default="prefer_not_to_say", max_length=32)
+    weight_kg: float | None = Field(default=None, ge=20, le=350)
+    height_cm: float | None = Field(default=None, ge=80, le=260)
+    fitness_goal: str = Field(default="general_wellness", max_length=60)
+    medical_conditions: list[str] = Field(default_factory=list, max_length=20)
+    custom_health_notes: str = Field(default="", max_length=500)
 
     @field_validator("email")
     @classmethod
@@ -17,13 +28,74 @@ class AuthCredentials(BaseModel):
             raise ValueError("Please provide a valid email address.")
         return cleaned
 
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        cleaned = v.strip().lower()
+        if not USERNAME_RE.match(cleaned):
+            raise ValueError("Username must be 3-30 characters (letters, numbers, underscores).")
+        return cleaned
+
+
+class LoginPayload(BaseModel):
+    identifier: str | None = Field(default=None, min_length=3, max_length=255)
+    email: str | None = Field(default=None, min_length=3, max_length=255)
+    password: str = Field(..., min_length=8, max_length=128)
+
+    @property
+    def login_key(self) -> str:
+        raw = (self.identifier or self.email or "").strip().lower()
+        if not raw:
+            raise ValueError("Username or email is required.")
+        return raw
+
+
+class UserProfileUpdate(BaseModel):
+    username: str | None = Field(default=None, min_length=3, max_length=30)
+    gender: str | None = Field(default=None, max_length=32)
+    weight_kg: float | None = Field(default=None, ge=20, le=350)
+    height_cm: float | None = Field(default=None, ge=80, le=260)
+    fitness_goal: str | None = Field(default=None, max_length=60)
+    medical_conditions: list[str] | None = Field(default=None, max_length=20)
+    custom_health_notes: str | None = Field(default=None, max_length=500)
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        cleaned = v.strip().lower()
+        if not USERNAME_RE.match(cleaned):
+            raise ValueError("Username must be 3-30 characters (letters, numbers, underscores).")
+        return cleaned
+
 
 class UserOut(BaseModel):
     id: str
     email: str
+    username: str | None = None
+    gender: str = "prefer_not_to_say"
+    weight_kg: float | None = None
+    height_cm: float | None = None
+    bmi: float | None = None
+    fitness_goal: str = "general_wellness"
+    medical_conditions: list[str] = Field(default_factory=list)
+    custom_health_notes: str = ""
     created_at: datetime
 
-    model_config = {"from_attributes": True}
+
+class CustomHealthReportOut(BaseModel):
+    verdict: str = "Limit"  # Safe | Limit | Avoid
+    headline: str = ""
+    safe_serving_advice: str = ""
+    safe_serving_grams: int | None = None
+    bmi: float | None = None
+    condition_impacts: list[str] = Field(default_factory=list)
+    gym_fitness_fit: str = ""
+    better_alternative_tip: str = ""
+    source: str = "deterministic"
 
 
 class NutritionInput(BaseModel):
@@ -100,6 +172,7 @@ class ScanDetailOut(BaseModel):
     allergens: list[AllergenHit]
     ingredients: list[IngredientExplanationOut]
     unknown_ingredients: list[str]
+    health_report: CustomHealthReportOut | None = None
     disclaimer: str
     created_at: datetime
 

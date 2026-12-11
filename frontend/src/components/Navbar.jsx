@@ -1,5 +1,5 @@
 import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { ScanLine, History, GitCompareArrows, LogOut } from 'lucide-react';
+import { ScanLine, History, GitCompareArrows, LogOut, UserCircle } from 'lucide-react';
 import { useAuth } from '../api/AuthContext';
 
 export default function Navbar() {
@@ -42,9 +42,10 @@ export default function Navbar() {
               <GitCompareArrows className="h-4 w-4" aria-hidden="true" />
               <span className="hidden sm:inline">Compare</span>
             </NavLink>
-            <span className="hidden md:inline text-xs text-slate-500 px-2 truncate max-w-[160px]">
-              {user.email}
-            </span>
+            <NavLink to="/profile" className={linkClass}>
+              <UserCircle className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">{user.username || 'Profile'}</span>
+            </NavLink>
             <button
               type="button"
               onClick={handleLogout}

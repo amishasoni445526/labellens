@@ -14,6 +14,7 @@ from api.rate_limit import client_identifier, enforce_rate_limit
 from api.schemas import (
     AllergenHit,
     CompareResponseOut,
+    CustomHealthReportOut,
     IngredientExplanationOut,
     ScanCreatePayload,
     ScanDetailOut,
@@ -21,6 +22,7 @@ from api.schemas import (
 )
 from api.services.allergens import detect_allergens
 from api.services.blob_storage import validate_and_upload_image
+from api.services.health_advisor import generate_custom_health_report
 from api.services.knowledge_seed import lookup_seed_knowledge, normalize_ingredient_name
 from api.services.scoring import calculate_nutrition_score
 
@@ -112,6 +114,11 @@ def _scan_to_detail(db: Session, scan: Scan) -> ScanDetailOut:
         allergens=allergens,
         ingredients=explanations,
         unknown_ingredients=unknown,
+        health_report=(
+            CustomHealthReportOut(**scan.health_report_json)
+            if scan.health_report_json
+            else None
+        ),
         disclaimer=DISCLAIMER_TEXT,
         created_at=scan.created_at,
     )
@@ -153,6 +160,13 @@ async def create_scan(
         raw_text=parsed.raw_text,
         extra_ai_allergens=parsed.extra_ai_allergens,
     )
+    health_report = generate_custom_health_report(
+        user=current_user,
+        product_name=parsed.product_name.strip(),
+        ingredients=parsed.ingredients,
+        score_result=score_result,
+        allergens=allergens,
+    )
 
     scan = Scan(
         user_id=current_user.id,
@@ -166,6 +180,7 @@ async def create_scan(
         score_grade=score_result["score_grade"],
         score_breakdown_json=score_result,
         allergens_json=[hit.model_dump() for hit in allergens],
+        health_report_json=health_report.model_dump(),
     )
     db.add(scan)
     db.flush()

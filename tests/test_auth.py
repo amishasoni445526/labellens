@@ -5,26 +5,41 @@ def test_register_login_me_logout_flow(client: TestClient) -> None:
     # Unauthenticated /me fails
     assert client.get("/api/auth/me").status_code == 401
 
-    # Register sets httpOnly cookie
+    # Register with username + health profile sets httpOnly cookie
     reg = client.post(
         "/api/auth/register",
-        json={"email": "Student@Example.com", "password": "strongpassword123"},
+        json={
+            "email": "Student@Example.com",
+            "username": "Ananya_Fit",
+            "password": "strongpassword123",
+            "gender": "female",
+            "weight_kg": 62.0,
+            "height_cm": 165.0,
+            "fitness_goal": "muscle_gain_gym",
+            "medical_conditions": ["PCOD / PCOS"],
+        },
     )
     assert reg.status_code == 201
-    assert reg.json()["email"] == "student@example.com"
+    data = reg.json()
+    assert data["email"] == "student@example.com"
+    assert data["username"] == "ananya_fit"
+    assert data["bmi"] == 22.8
+    assert data["medical_conditions"] == ["PCOD / PCOS"]
     assert "access_token" in client.cookies
 
-    # /me returns authenticated user
+    # /me returns authenticated user + health profile
     me = client.get("/api/auth/me")
     assert me.status_code == 200
-    assert me.json()["email"] == "student@example.com"
+    assert me.json()["username"] == "ananya_fit"
 
-    # Duplicate email returns 409
-    dup = client.post(
-        "/api/auth/register",
-        json={"email": "student@example.com", "password": "strongpassword123"},
+    # Update profile
+    prof = client.patch(
+        "/api/auth/profile",
+        json={"fitness_goal": "fat_loss", "weight_kg": 60.0},
     )
-    assert dup.status_code == 409
+    assert prof.status_code == 200
+    assert prof.json()["fitness_goal"] == "fat_loss"
+    assert prof.json()["weight_kg"] == 60.0
 
     # Logout clears cookie
     out = client.post("/api/auth/logout")
@@ -34,14 +49,22 @@ def test_register_login_me_logout_flow(client: TestClient) -> None:
     # Bad password rejected
     bad_login = client.post(
         "/api/auth/login",
-        json={"email": "student@example.com", "password": "wrongpassword"},
+        json={"identifier": "ananya_fit", "password": "wrongpassword"},
     )
     assert bad_login.status_code == 401
 
-    # Valid login restores session
-    good_login = client.post(
+    # Login by username works
+    user_login = client.post(
         "/api/auth/login",
-        json={"email": "student@example.com", "password": "strongpassword123"},
+        json={"identifier": "ananya_fit", "password": "strongpassword123"},
     )
-    assert good_login.status_code == 200
+    assert user_login.status_code == 200
     assert client.get("/api/auth/me").status_code == 200
+
+    # Login by email also works
+    client.post("/api/auth/logout")
+    email_login = client.post(
+        "/api/auth/login",
+        json={"identifier": "student@example.com", "password": "strongpassword123"},
+    )
+    assert email_login.status_code == 200

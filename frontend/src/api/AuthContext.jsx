@@ -25,14 +25,20 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  async function login(email, password) {
-    const res = await apiClient.post('/auth/login', { email, password });
+  async function login(identifier, password) {
+    const res = await apiClient.post('/auth/login', { identifier, password });
     setUser(res.data);
     return res.data;
   }
 
-  async function register(email, password) {
-    const res = await apiClient.post('/auth/register', { email, password });
+  async function register(payload) {
+    const res = await apiClient.post('/auth/register', payload);
+    setUser(res.data);
+    return res.data;
+  }
+
+  async function updateProfile(updates) {
+    const res = await apiClient.patch('/auth/profile', updates);
     setUser(res.data);
     return res.data;
   }
@@ -43,7 +49,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, register, updateProfile, logout }}>
       {children}
     </AuthContext.Provider>
   );
