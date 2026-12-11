@@ -221,17 +221,19 @@ def generate_custom_health_report(
             "deterministic_baseline": baseline.model_dump(),
         }
         prompt = (
-            "You are a concise nutrition & fitness advisor. Generate a personalized food label report.\n"
+            "You are a clinical nutrition & fitness advisor. Generate a deeply personalized food report.\n"
             "Rules:\n"
             "- Never override a deterministic 'Avoid' verdict when an allergen/celiac/lactose conflict exists.\n"
+            "- Analyze BOTH the nutrition table AND the actual ingredient list (e.g. rice meal, corn meal, maida, maltodextrin, palm oil, added sugar, E-numbers).\n"
+            "- If nutrition values are null/missing, explicitly evaluate the ingredients for the user's medical conditions & gym goals—do NOT claim 0g sugar or 0 kcal.\n"
             "- Give concrete, practical safe-serving gram guidance and explain WHY for each medical condition or gym goal.\n"
-            "- Keep each field concise and plain-language.\n\n"
+            "- Keep each field concise, specific to this product, and plain-language.\n\n"
             f"User Profile: {json.dumps(profile_summary)}\n"
             f"Product Data: {json.dumps(product_summary)}"
         )
 
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
             config={
                 "response_mime_type": "application/json",
@@ -254,7 +256,7 @@ def generate_custom_health_report(
                 condition_impacts=parsed.condition_impacts[:5] or baseline.condition_impacts,
                 gym_fitness_fit=parsed.gym_fitness_fit,
                 better_alternative_tip=parsed.better_alternative_tip,
-                source="gemini_2.5_flash",
+                source="gemini_3.5_flash_lite",
             )
     except Exception as exc:
         logger.warning("Gemini health report failed, using deterministic fallback: %s", exc)

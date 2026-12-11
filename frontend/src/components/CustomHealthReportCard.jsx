@@ -39,7 +39,7 @@ export default function CustomHealthReportCard({ report }) {
           </span>
         </div>
         <span className="rounded-full bg-white/80 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 border border-slate-200">
-          {report.source === 'gemini_2.5_flash' ? 'Gemini 2.5 Flash + Rules' : 'Clinical Rules'}
+          {report.source?.startsWith('gemini') ? 'Gemini AI + Rules' : 'Clinical Rules'}
         </span>
       </div>
 
