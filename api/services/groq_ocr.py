@@ -13,8 +13,8 @@ from api.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-GROQ_VISION_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
-GROQ_TEXT_MODEL = "llama-3.1-8b-instant"
+GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
+GROQ_TEXT_MODEL = "openai/gpt-oss-20b"
 
 ALLOWED_IMAGE_MIME = {
     "JPEG": "image/jpeg",
