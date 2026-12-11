@@ -1,8 +1,6 @@
 # LabelLens — AI Product Label Analyzer
 
-A full-stack web application where users upload or capture a photo of a packaged food label and receive a plain-language breakdown within seconds: **deterministic Nutri-Score 2023 (A–E & 0–100)**, **deterministic allergen warnings**, **ingredient/E-number/INS explanations**, **scan history**, and **side-by-side product comparison**—running OCR and local AI **100% inside the user's browser** with zero external LLM API calls.
-
-> **Disclaimer:** Informational only, not medical advice. Always verify physical product packaging directly for allergies or medical dietary needs.
+A full-stack web application that analyzes packaged food labels via **Barcode Scanning (Open Food Facts)**, **Groq Vision OCR (`qwen/qwen3.8-27b`)** with an automatic **in-browser `Tesseract.js` fallback**, **deterministic Nutri-Score 2023 (`A–E` & `0–100`)**, **deterministic allergen detection**, **ingredient/E-number/INS explanations**, **scan history & side-by-side comparison**, and a **Personalized Health & Fitness Report** (`gemini-3.5-flash-lite` + deterministic clinical rules) tailored to each user's body metrics, gym goals, and medical conditions.
 
 ---
 
@@ -10,30 +8,50 @@ A full-stack web application where users upload or capture a photo of a packaged
 
 ```mermaid
 flowchart LR
-    U[Mobile / Desktop Browser] --> C["Canvas Resize (<=1600px JPEG)"]
-    C --> T["Tesseract.js Web Worker (OCR + Confidence)"]
-    T --> P["Deterministic Label Parser"]
-    P -->|Multipart Image + JSON| API["FastAPI on Vercel Serverless (/api)"]
-    API -->|Validate & Store| BLOB["Vercel Blob Storage"]
-    API -->|Nutri-Score 2023 & Allergens| SC["Deterministic Python Services"]
-    API -->|Users, Scans, Cache| DB[("Neon Postgres via Vercel Marketplace")]
-    API -->|Unknown Ingredients| AI["Lazy Transformers.js (SmolLM2-360M) in Browser"]
-    AI -->|Cache New Explanations| API
-```
+    U["Mobile / Desktop Browser (React + Vite + Tailwind)"] -->|"1. Barcode (ZXing)"| API["FastAPI on Vercel Serverless (/api)"]
+    U -->|"2. Compressed Photo (<=1600px JPEG)"| API
+    U -.->|"Offline / No Groq Key Fallback"| TESS["Browser Tesseract.js + Transformers.js"]
 
-### Tech Stack
-- **Frontend (`/frontend`)**: React 19 (Vite), React Router, Tailwind CSS v4, Axios, `tesseract.js`, `@huggingface/transformers` (WebGPU/WASM).
-- **Backend (`/api`)**: FastAPI (Python 3.12) deployed as Vercel Python serverless functions (`api/index.py`), Pydantic v2, Argon2id + `httpOnly` JWT cookies.
-- **Database**: Neon Postgres (`$0/mo` free tier via Vercel Marketplace) with SQLAlchemy 2 (`pool_pre_ping=True`) + Alembic migrations (`/migrations`). Automatically falls back to local SQLite when `DATABASE_URL` is unset for offline dev/testing.
-- **Image Storage**: Vercel Blob (`$0/mo` Hobby tier) via the official `vercel` Python SDK.
+    API -->|"Barcode Lookup"| OFF["Open Food Facts API v2"]
+    API -->|"Vision OCR (qwen/qwen3.8-27b) & Ingredient AI (gpt-oss-20b)"| GROQ["GroqCloud API"]
+    API -->|"Custom Health Report (gemini-3.5-flash-lite)"| GEM["Google Gemini API"]
+    API -->|"Nutri-Score 2023 + Allergens + Safe-Serving Rules"| DET["Deterministic Python Services"]
+    API -->|"Image Storage"| BLOB["Vercel Blob Storage"]
+    API -->|"Users, Health Profiles, Scans, Knowledge Cache"| DB[("Neon Postgres / Local SQLite")]
+```
 
 ---
 
-## Deterministic Nutrition Scoring Formula
+## Key Features
 
-The backend (`api/services/scoring.py`) implements the **updated 2023 Nutri-Score General Foods algorithm** normalized to **per 100g / 100ml** (using `serving_size` when `basis == "per_serving"`):
+### 1. Dual Extraction Pipeline (Barcode + AI Vision + Browser Fallback)
+- **Barcode Scanning (`@zxing/browser` + Open Food Facts v2):** Live camera scanner, barcode image upload, or manual EAN/UPC entry (`GET /api/barcode/{code}`). Flags incomplete community records and offers a one-click **Scan Back Label (OCR) to Fill** fallback.
+- **Groq Vision OCR (`POST /api/ocr/extract`):** Uses `qwen/qwen3.8-27b` with strict JSON output to read curved, glossy, or multi-column (`Per 100g | Per Serve`) food labels.
+- **Zero-Key Browser Fallback:** If `GROQ_API_KEY` is unset, [ScanPage.jsx](file:///c:/Users/amish/OneDrive/Desktop/Projects/hamster/frontend/src/pages/ScanPage.jsx) falls back to upscaled dual-polarity `Tesseract.js` OCR in a Web Worker.
 
-### 1. Negative Points ($N$, max 57)
+### 2. Deterministic Nutrition Scoring & Allergen Detection
+- **Nutri-Score 2023 (`api/services/scoring.py`):** 100% deterministic Python implementation (no LLM scoring), normalized to **per 100g/100ml** and rescaled to `0–100` (`A`–`E`).
+- **Allergen Matcher (`api/services/allergens.py`):** Word-boundary keyword/synonym matching for Milk, Peanuts, Tree Nuts, Soy, Gluten/Wheat, Eggs, Fish, Shellfish, Sesame, Mustard, and Sulphites (E220–E228 / INS codes).
+
+### 3. Ingredient & Additive Knowledge Cache
+- Checks Neon Postgres (`ingredient_knowledge`) and a curated seed dictionary (`api/services/knowledge_seed.py`) of common E-numbers, INS codes, sweeteners, preservatives, and oils first.
+- Unknown ingredients are explained via Groq (`openai/gpt-oss-20b` via `POST /api/ingredients/explain-groq`) or lazy in-browser `Transformers.js` (`SmolLM2-360M-Instruct`), then persisted to Postgres so repeat scans never re-call AI.
+
+### 4. User Accounts, Health Profiles & Personalized Reports
+- **Username or Email Sign-In:** Register with `username`, `email`, `password` (Argon2id hashed), `gender`, `weight_kg`, `height_cm`, `fitness_goal` (`General Wellness`, `Gym / Muscle Gain`, `Fat Loss`, `Athletic / Endurance`), `medical_conditions` (`PCOD / PCOS`, `Diabetes / Prediabetes`, `Hypertension`, `High Cholesterol`, `Thyroid`, `Fatty Liver`, `Kidney Care`, `Celiac / Gluten Intolerance`, `Lactose Intolerance`, `Nut / Peanut Allergy`), and custom notes.
+- **Persistent Session & Profile Editor:** `httpOnly` JWT cookie (`7 days`) + `/profile` page (`PATCH /api/auth/profile`) with automatic BMI calculation.
+- **Hybrid Custom Health Report (`api/services/health_advisor.py`):** Combines deterministic clinical safety rules (hard `Avoid` stops for Celiac/Lactose/Allergies, safe-serving gram caps, ingredient-level glycemic checks when nutrition tables are missing) with **Google Gemini (`gemini-3.5-flash-lite`)** structured output.
+
+### 5. Scan History & Side-by-Side Comparison
+- Per-user scan history (`GET /api/scans`, `DELETE /api/scans/{id}`) and side-by-side product comparison (`GET /api/scans/compare?ids=id1,id2`).
+
+---
+
+## Deterministic Nutrition Scoring Formula (Nutri-Score 2023)
+
+Normalized to **per 100g / 100ml** using `serving_size` when `basis == "per_serving"`:
+
+### Negative Points ($N$, max 57)
 | Nutrient (per 100g) | Threshold Rule | Max Points |
 | :--- | :--- | :---: |
 | **Energy (kJ)** | $\le 335$ kJ = 0, then $+1$ per $335$ kJ | 10 |
@@ -42,13 +60,13 @@ The backend (`api/services/scoring.py`) implements the **updated 2023 Nutri-Scor
 | **Salt (g)** *(or $\text{Sodium mg} \times 2.5 / 1000$)* | $\le 0.2$ g = 0, then $+1$ per $0.2$ g | 20 |
 | **Trans Fat Extension** | $+2$ penalty if trans fat $> 0.5$ g | 2 |
 
-### 2. Positive Points ($P$, max 12)
+### Positive Points ($P$, max 12)
 | Nutrient (per 100g) | Threshold Rule | Max Points |
 | :--- | :--- | :---: |
 | **Dietary Fibre (g)** | $\le 3.0$ g = 0, then $+1$ per $1.1$ g | 5 |
 | **Protein (g)** | $\le 2.4$ g = 0, then $+1$ per $2.4$ g (**0 if $N \ge 11$**) | 7 |
 
-### 3. Rescaling to `0–100` and Grades `A–E`
+### Rescaling to `0–100` and Grades `A–E`
 $$\text{NS} = N - P \quad (\text{range } -12 \text{ to } +57)$$
 $$\text{Score}_{0\text{–}100} = \text{clamp}\!\left(\text{round}\!\left(\frac{57 - \text{NS}}{69} \times 100\right),\, 0,\, 100\right)$$
 
@@ -60,81 +78,57 @@ $$\text{Score}_{0\text{–}100} = \text{clamp}\!\left(\text{round}\!\left(\frac{
 
 Copy `.env.example` to `.env` for local development:
 
-| Variable | Description | Required in Prod? |
-| :--- | :--- | :---: |
-| `DATABASE_URL` | Neon Postgres pooled connection string | Yes |
-| `DATABASE_URL_UNPOOLED` | Neon Postgres direct connection string (used by Alembic) | Yes (for migrations) |
-| `BLOB_READ_WRITE_TOKEN` | Vercel Blob read/write token | Yes |
-| `JWT_SECRET` | Random secret ($\ge 32$ chars) for signing `httpOnly` JWT cookies | Yes |
-| `FRONTEND_ORIGIN` | Allowed CORS origin (e.g. `http://localhost:3000` or your Vercel URL) | Yes |
+| Variable | Description | Required Locally? | Required in Prod? |
+| :--- | :--- | :---: | :---: |
+| `GROQ_API_KEY` | GroqCloud API key (`qwen/qwen3.8-27b` OCR + `gpt-oss-20b`) | Optional (falls back to Tesseract.js) | Recommended |
+| `GEMINI_API_KEY` | Google AI Studio key (`gemini-3.5-flash-lite` health report) | Optional (falls back to clinical rules) | Recommended |
+| `DATABASE_URL` | Neon Postgres pooled connection string | Optional (falls back to `local_dev.db`) | Yes |
+| `DATABASE_URL_UNPOOLED` | Neon Postgres direct connection string (Alembic) | Optional | Yes |
+| `BLOB_READ_WRITE_TOKEN` | Vercel Blob token | Optional (falls back to `local://`) | Yes |
+| `JWT_SECRET` | Random secret ($\ge 32$ chars) for `httpOnly` JWT cookies | Yes | Yes |
+| `FRONTEND_ORIGIN` | Allowed CORS origin (e.g. `http://localhost:5173`) | Yes | Yes |
 
 ---
 
 ## Local Development
 
-### 1. Backend Setup
+### 1. Backend
 ```bash
 python -m venv .venv
 # Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-alembic upgrade head
 uvicorn api.index:app --reload --port 8000
 ```
 
-### 2. Frontend Setup
+### 2. Frontend
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-
-### 3. Unified Local Stack via Vercel CLI
-```bash
-npm i -g vercel
-vercel env pull .env
-vercel dev
-```
+Open **http://localhost:5173/** in your browser.
 
 ---
 
 ## Running Tests
-- **Backend (`pytest`, 13 tests including Nutri-Score 2023, allergens, auth, Blob validation, caching, and E2E label image flow):**
+- **Backend (`pytest`, 22 tests):**
   ```bash
   pytest -v
   ```
-- **Frontend (`vitest`, parser & UI component tests):**
+- **Frontend (`vitest`, 7 tests) & Production Build:**
   ```bash
-  cd frontend && npm test
-  ```
-- **Production build check:**
-  ```bash
-  cd frontend && npm run build
+  cd frontend && npm test && npm run build
   ```
 
 ---
 
 ## Deploying to Vercel
-
-### Option A: Vercel CLI
-1. Install and link: `vercel login && vercel link`
-2. Add **Neon Postgres** and **Vercel Blob** from the Vercel Marketplace/Storage tab in your project dashboard.
-3. Set `JWT_SECRET` and `FRONTEND_ORIGIN` via `vercel env add`.
-4. Run database migrations against Neon:
+1. Import the GitHub repository in the **Vercel Dashboard** (Vercel reads `vercel.json` automatically: `frontend/dist` static build + `/api/*` routed to `api/index.py`).
+2. Attach **Neon Postgres** and **Vercel Blob** under **Storage** (automatically injects `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, and `BLOB_READ_WRITE_TOKEN`).
+3. Add `GROQ_API_KEY`, `GEMINI_API_KEY`, `JWT_SECRET`, and `FRONTEND_ORIGIN` in **Settings → Environment Variables**.
+4. Run Alembic migrations against Neon:
    ```bash
    vercel env pull .env
    alembic upgrade head
    ```
-5. Deploy: `vercel --prod`
-
-### Option B: Vercel Dashboard (GitHub Import)
-1. Push this repository to GitHub and import it in the Vercel Dashboard.
-2. Vercel reads `vercel.json` automatically (`frontend/dist` static build + `/api/*` routed to `api/index.py`).
-3. Attach **Neon Postgres** + **Vercel Blob** under **Storage**, set `JWT_SECRET`, and trigger a deploy.
-
----
-
-## Known Limitations
-- **OCR Accuracy on Curved/Low-Light Packaging:** Browser `Tesseract.js` performs best on flat, well-lit labels. Low-confidence captures (`<45%` or `<15` chars) prompt a retake or manual edit.
-- **Browser Model First-Run Download:** Explaining previously unseen ingredients uses `SmolLM2-360M-Instruct` (~250–350 MB, cached in browser OPFS/IndexedDB after first use) and falls back cleanly if WebGPU/WASM is unavailable.
-- **Nutri-Score Fruit/Veg/Nut %:** Packaged labels rarely list exact fruit/vegetable percentage, so the optional $+5$ FVL component is omitted unless extended in future versions.
-- **Out of Scope for v1:** Barcode scanning (Open Food Facts), multi-language OCR, personalized health profiles, product alternatives, and offline PWA mode.
+5. Deploy with `vercel --prod` (or push to `main`).
