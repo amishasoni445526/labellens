@@ -1,15 +1,33 @@
 """Ingredient knowledge cache endpoints so client-AI explanations are persisted once and reused."""
 
 from fastapi import APIRouter, Depends, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
 from api.database import get_db
 from api.models import IngredientKnowledge, User
 from api.schemas import IngredientExplanationOut, IngredientKnowledgeUpsert
+from api.services.groq_ocr import explain_ingredients_with_groq
 from api.services.knowledge_seed import normalize_ingredient_name
 
 router = APIRouter(prefix="/api/ingredients", tags=["ingredients"])
+
+
+class GroqExplainRequest(BaseModel):
+    ingredients: list[str] = Field(..., min_length=1, max_length=25)
+
+
+@router.post("/explain-groq", response_model=list[IngredientExplanationOut], status_code=status.HTTP_200_OK)
+def explain_and_cache_with_groq(
+    body: GroqExplainRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[IngredientExplanationOut]:
+    """Explain unknown ingredients via Groq and cache them in Postgres."""
+    items = explain_ingredients_with_groq(body.ingredients)
+    upserts = [IngredientKnowledgeUpsert(**item) for item in items]
+    return cache_ingredient_explanations(upserts, current_user, db)
 
 
 @router.post("/cache", response_model=list[IngredientExplanationOut], status_code=status.HTTP_200_OK)

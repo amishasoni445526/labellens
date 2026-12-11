@@ -1,10 +1,21 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Camera, Upload, RotateCcw, Sparkles, AlertCircle, Loader2 } from 'lucide-react';
+import {
+  Camera,
+  Upload,
+  RotateCcw,
+  Sparkles,
+  AlertCircle,
+  Loader2,
+  Barcode,
+  Search,
+  X,
+} from 'lucide-react';
 import { apiClient, extractApiError } from '../api/client';
 import { compressLabelImage } from '../services/imageCompress';
 import { extractLabelText } from '../services/ocrWorker';
 import { parseLabelText, splitIngredientsList } from '../services/labelParser';
+import { decodeBarcodeFromFile, startLiveBarcodeCamera } from '../services/barcodeScanner';
 import DisclaimerBanner from '../components/DisclaimerBanner';
 
 const EMPTY_NUTRITION = {
@@ -28,14 +39,23 @@ function toOptionalNum(val) {
 export default function ScanPage() {
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
+  const barcodeFileRef = useRef(null);
+  const videoRef = useRef(null);
+  const stopCameraRef = useRef(null);
   const navigate = useNavigate();
+
+  const [scanMode, setScanMode] = useState('barcode'); // barcode | photo
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [cameraActive, setCameraActive] = useState(false);
 
   const [compressedFile, setCompressedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
-  const [stage, setStage] = useState('idle'); // idle | compressing | ocr | review | submitting
+  const [stage, setStage] = useState('idle'); // idle | compressing | ocr | lookup | review | submitting
   const [ocrProgress, setOcrProgress] = useState(0);
   const [ocrConfidence, setOcrConfidence] = useState(0);
   const [lowConfidence, setLowConfidence] = useState(false);
+  const [incompleteOffWarning, setIncompleteOffWarning] = useState(false);
+  const [dataSourceLabel, setDataSourceLabel] = useState('');
   const [error, setError] = useState('');
 
   // Editable structured fields
@@ -44,6 +64,97 @@ export default function ScanPage() {
   const [servingSize, setServingSize] = useState('100g');
   const [ingredientsText, setIngredientsText] = useState('');
   const [nutrition, setNutrition] = useState(EMPTY_NUTRITION);
+
+  useEffect(() => {
+    return () => {
+      if (stopCameraRef.current) stopCameraRef.current();
+    };
+  }, []);
+
+  function stopBarcodeCamera() {
+    if (stopCameraRef.current) {
+      stopCameraRef.current();
+      stopCameraRef.current = null;
+    }
+    setCameraActive(false);
+  }
+
+  async function lookupBarcodeCode(code) {
+    const cleaned = (code || '').trim();
+    if (!/^\d{8,14}$/.test(cleaned)) {
+      setError('Please enter a valid 8–14 digit barcode (EAN-8, UPC-A, or EAN-13).');
+      return;
+    }
+    stopBarcodeCamera();
+    setError('');
+    setStage('lookup');
+
+    try {
+      const res = await apiClient.get(`/barcode/${cleaned}`);
+      const p = res.data;
+      setCompressedFile(null);
+      setPreviewUrl(p.product_image_url || '');
+      setProductName(p.product_name || '');
+      setRawText(p.raw_text || '');
+      setOcrConfidence(100);
+      setLowConfidence(false);
+      setServingSize(p.serving_size || '100g');
+      setIngredientsText((p.ingredients || []).join(', '));
+      setNutrition({
+        energy_kcal: p.nutrition?.energy_kcal ?? '',
+        sugars_g: p.nutrition?.sugars_g ?? '',
+        saturated_fat_g: p.nutrition?.saturated_fat_g ?? '',
+        trans_fat_g: p.nutrition?.trans_fat_g ?? '',
+        sodium_mg: p.nutrition?.sodium_mg ?? '',
+        salt_g: p.nutrition?.salt_g ?? '',
+        fibre_g: p.nutrition?.fibre_g ?? '',
+        protein_g: p.nutrition?.protein_g ?? '',
+        basis: p.nutrition?.basis || 'per_100g',
+      });
+      setDataSourceLabel(`Open Food Facts (Barcode ${cleaned})`);
+      setIncompleteOffWarning(!p.has_ingredients || !p.has_nutrition);
+      setStage('review');
+    } catch (err) {
+      setError(extractApiError(err, 'Could not find this barcode in Open Food Facts.'));
+      setStage('idle');
+    }
+  }
+
+  async function handleStartBarcodeCamera() {
+    setError('');
+    setCameraActive(true);
+    // Wait a tick for <video> element to mount
+    setTimeout(async () => {
+      if (!videoRef.current) return;
+      try {
+        stopCameraRef.current = await startLiveBarcodeCamera(
+          videoRef.current,
+          (code) => {
+            setBarcodeInput(code);
+            lookupBarcodeCode(code);
+          },
+          () => {}
+        );
+      } catch (err) {
+        setCameraActive(false);
+        setError(err?.message || 'Camera access was denied or unavailable. Try uploading a barcode photo or typing the digits.');
+      }
+    }, 50);
+  }
+
+  async function handleBarcodeImage(file) {
+    if (!file) return;
+    setError('');
+    setStage('lookup');
+    try {
+      const code = await decodeBarcodeFromFile(file);
+      setBarcodeInput(code);
+      await lookupBarcodeCode(code);
+    } catch (err) {
+      setError(err?.message || 'Could not detect barcode in the photo.');
+      setStage('idle');
+    }
+  }
 
   async function processFile(file) {
     if (!file) return;
@@ -58,6 +169,37 @@ export default function ScanPage() {
       setPreviewUrl(compressed.previewUrl);
 
       setStage('ocr');
+      try {
+        const ocrForm = new FormData();
+        ocrForm.append('image', compressed.compressedFile, 'label.jpg');
+        const groqRes = await apiClient.post('/ocr/extract', ocrForm, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        });
+        const g = groqRes.data;
+        if (g.product_name && !productName) setProductName(g.product_name);
+        setRawText(g.raw_text || '');
+        setOcrConfidence(g.confidence ?? 90);
+        setLowConfidence(Boolean(g.is_low_confidence));
+        setServingSize(g.serving_size || '100g');
+        setIngredientsText((g.ingredients || []).join(', '));
+        setNutrition({
+          energy_kcal: g.nutrition?.energy_kcal ?? '',
+          sugars_g: g.nutrition?.sugars_g ?? '',
+          saturated_fat_g: g.nutrition?.saturated_fat_g ?? '',
+          trans_fat_g: g.nutrition?.trans_fat_g ?? '',
+          sodium_mg: g.nutrition?.sodium_mg ?? '',
+          salt_g: g.nutrition?.salt_g ?? '',
+          fibre_g: g.nutrition?.fibre_g ?? '',
+          protein_g: g.nutrition?.protein_g ?? '',
+          basis: g.nutrition?.basis || 'per_100g',
+        });
+        setDataSourceLabel(`Groq Vision OCR (${g.confidence ?? 90}% confidence)`);
+        setStage('review');
+        return;
+      } catch {
+        // Fallback to local browser Tesseract.js OCR if GROQ_API_KEY is unset or unavailable
+      }
+
       const ocr = await extractLabelText(
         compressed.ocrDataUrl,
         (pct) => setOcrProgress(pct),
@@ -81,6 +223,7 @@ export default function ScanPage() {
         protein_g: parsed.nutrition.protein_g ?? '',
         basis: parsed.nutrition.basis || 'per_100g',
       });
+      setDataSourceLabel(`Browser OCR (${ocr.confidence}% confidence)`);
       setStage('review');
     } catch (err) {
       setError(err?.message || 'Failed to read image. Please try another photo.');
@@ -89,12 +232,15 @@ export default function ScanPage() {
   }
 
   function resetScan() {
+    stopBarcodeCamera();
     setCompressedFile(null);
     setPreviewUrl('');
     setStage('idle');
     setOcrProgress(0);
     setOcrConfidence(0);
     setLowConfidence(false);
+    setIncompleteOffWarning(false);
+    setDataSourceLabel('');
     setError('');
     setProductName('');
     setRawText('');
@@ -113,6 +259,7 @@ export default function ScanPage() {
     setRawText(sampleText);
     setOcrConfidence(94.0);
     setLowConfidence(false);
+    setDataSourceLabel('Sample Label');
     setServingSize(parsed.serving_size);
     setIngredientsText(parsed.ingredients.join(', '));
     setNutrition({
@@ -133,7 +280,7 @@ export default function ScanPage() {
     e.preventDefault();
     setError('');
     if (!rawText.trim() || rawText.trim().length < 5) {
-      setError('No label text found. Please retake the photo or enter label text manually.');
+      setError('No label text found. Please scan again or enter label text manually.');
       return;
     }
 
@@ -177,9 +324,9 @@ export default function ScanPage() {
   return (
     <div className="mx-auto max-w-3xl px-4 py-6 space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Scan a Packaged Food Label</h1>
+        <h1 className="text-2xl font-bold text-slate-900">Analyze a Packaged Food Product</h1>
         <p className="mt-1 text-sm text-slate-600">
-          OCR and AI explanations run directly in your browser (zero external LLM API calls).
+          Scan a product barcode via Open Food Facts for exact data, or use in-browser Photo OCR.
         </p>
       </div>
 
@@ -193,76 +340,196 @@ export default function ScanPage() {
       )}
 
       {stage === 'idle' && (
-        <section className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
-            <Upload className="h-7 w-7" aria-hidden="true" />
-          </div>
-          <h2 className="mt-4 text-lg font-semibold text-slate-900">
-            Upload or capture a food label photo
-          </h2>
-          <p className="mt-1 text-xs sm:text-sm text-slate-500">
-            Supports JPEG, PNG, and WEBP. Images are resized to &le;1600px client-side before upload.
-          </p>
-
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 rounded-xl bg-slate-200/70 p-1 text-sm font-semibold">
             <button
               type="button"
-              onClick={() => cameraInputRef.current?.click()}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
+              onClick={() => { setScanMode('barcode'); setError(''); }}
+              className={`inline-flex items-center justify-center gap-2 rounded-lg py-2 transition ${
+                scanMode === 'barcode' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              <Barcode className="h-4 w-4" aria-hidden="true" />
+              Barcode Scan (Recommended)
+            </button>
+            <button
+              type="button"
+              onClick={() => { stopBarcodeCamera(); setScanMode('photo'); setError(''); }}
+              className={`inline-flex items-center justify-center gap-2 rounded-lg py-2 transition ${
+                scanMode === 'photo' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
             >
               <Camera className="h-4 w-4" aria-hidden="true" />
-              Take Photo
-            </button>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Upload className="h-4 w-4" aria-hidden="true" />
-              Choose Image
-            </button>
-            <button
-              type="button"
-              onClick={loadDemoSample}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100"
-            >
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
-              Try Sample Label
+              Photo Label (OCR)
             </button>
           </div>
 
-          <input
-            ref={cameraInputRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            capture="environment"
-            className="hidden"
-            onChange={(e) => processFile(e.target.files?.[0])}
-          />
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            className="hidden"
-            onChange={(e) => processFile(e.target.files?.[0])}
-          />
-        </section>
+          {scanMode === 'barcode' ? (
+            <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-5 shadow-xs">
+              <div className="text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
+                  <Barcode className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <h2 className="mt-3 text-lg font-semibold text-slate-900">
+                  Scan or Enter Product Barcode
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-slate-500">
+                  Fetches verified nutrition facts &amp; ingredients from Open Food Facts without OCR errors.
+                </p>
+              </div>
+
+              {cameraActive && (
+                <div className="relative overflow-hidden rounded-xl border border-slate-300 bg-black">
+                  <video ref={videoRef} className="w-full max-h-72 object-cover" muted playsInline />
+                  <button
+                    type="button"
+                    onClick={stopBarcodeCamera}
+                    className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-lg bg-slate-900/80 px-2.5 py-1 text-xs font-medium text-white"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" /> Stop Camera
+                  </button>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {!cameraActive && (
+                  <button
+                    type="button"
+                    onClick={handleStartBarcodeCamera}
+                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
+                  >
+                    <Camera className="h-4 w-4" aria-hidden="true" />
+                    Scan with Camera
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => barcodeFileRef.current?.click()}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  Upload Barcode Photo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setBarcodeInput('3017620422003'); lookupBarcodeCode('3017620422003'); }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100"
+                >
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                  Try Nutella (3017620422003)
+                </button>
+              </div>
+
+              <input
+                ref={barcodeFileRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={(e) => handleBarcodeImage(e.target.files?.[0])}
+              />
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  lookupBarcodeCode(barcodeInput);
+                }}
+                className="flex gap-2 border-t border-slate-100 pt-4"
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Barcode number"
+                  value={barcodeInput}
+                  onChange={(e) => setBarcodeInput(e.target.value)}
+                  placeholder="Or type EAN / UPC barcode digits (e.g. 8901450000123)"
+                  className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+                >
+                  <Search className="h-4 w-4" aria-hidden="true" />
+                  Lookup
+                </button>
+              </form>
+            </section>
+          ) : (
+            <section className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-8 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700">
+                <Upload className="h-7 w-7" aria-hidden="true" />
+              </div>
+              <h2 className="mt-4 text-lg font-semibold text-slate-900">
+                Upload or capture a food label photo
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-slate-500">
+                Supports JPEG, PNG, and WEBP. Images are resized to &le;1600px client-side before upload.
+              </p>
+
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
+                >
+                  <Camera className="h-4 w-4" aria-hidden="true" />
+                  Take Photo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  Choose Image
+                </button>
+                <button
+                  type="button"
+                  onClick={loadDemoSample}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100"
+                >
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                  Try Sample Label
+                </button>
+              </div>
+
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => processFile(e.target.files?.[0])}
+              />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={(e) => processFile(e.target.files?.[0])}
+              />
+            </section>
+          )}
+        </div>
       )}
 
-      {(stage === 'compressing' || stage === 'ocr') && (
+      {(stage === 'compressing' || stage === 'ocr' || stage === 'lookup') && (
         <section aria-live="polite" className="rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs">
           <Loader2 className="mx-auto h-8 w-8 animate-spin text-emerald-600" aria-hidden="true" />
           <p className="mt-3 text-base font-semibold text-slate-900">
-            {stage === 'compressing'
-              ? 'Compressing photo client-side...'
-              : `Reading label text in your browser (${ocrProgress}%)...`}
+            {stage === 'lookup'
+              ? 'Looking up product in Open Food Facts...'
+              : stage === 'compressing'
+                ? 'Compressing photo client-side...'
+                : `Reading label text in your browser (${ocrProgress}%)...`}
           </p>
-          <div className="mx-auto mt-3 h-2 w-full max-w-xs overflow-hidden rounded-full bg-slate-100">
-            <div
-              className="h-full bg-emerald-600 transition-all"
-              style={{ width: `${stage === 'compressing' ? 20 : Math.max(10, ocrProgress)}%` }}
-            />
-          </div>
+          {stage !== 'lookup' && (
+            <div className="mx-auto mt-3 h-2 w-full max-w-xs overflow-hidden rounded-full bg-slate-100">
+              <div
+                className="h-full bg-emerald-600 transition-all"
+                style={{ width: `${stage === 'compressing' ? 20 : Math.max(10, ocrProgress)}%` }}
+              />
+            </div>
+          )}
         </section>
       )}
 
@@ -270,9 +537,9 @@ export default function ScanPage() {
         <form onSubmit={handleSubmit} className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">Review Extracted Label Data</h2>
+              <h2 className="text-lg font-bold text-slate-900">Review Product Label Data</h2>
               <p className="text-xs text-slate-500">
-                Browser OCR confidence: <strong>{ocrConfidence}%</strong> — fix any typo before scoring.
+                Source: <strong>{dataSourceLabel || `${ocrConfidence}% confidence`}</strong> — verify or edit before scoring.
               </p>
             </div>
             <button
@@ -281,7 +548,7 @@ export default function ScanPage() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              Retake Photo
+              New Scan
             </button>
           </div>
 
@@ -291,10 +558,36 @@ export default function ScanPage() {
             </div>
           )}
 
+          {incompleteOffWarning && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm text-amber-900">
+              <p>
+                <strong>Incomplete Open Food Facts entry:</strong> Someone uploaded this product&apos;s photo, but its ingredients or nutrition table are missing in the community database.
+              </p>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800"
+              >
+                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                Scan Back Label (OCR) to Fill
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  setIncompleteOffWarning(false);
+                  processFile(e.target.files?.[0]);
+                }}
+              />
+            </div>
+          )}
+
           {previewUrl && (
             <img
               src={previewUrl}
-              alt="Captured food label preview"
+              alt="Product label or package preview"
               className="max-h-56 w-full rounded-xl border border-slate-200 object-contain bg-slate-50"
             />
           )}
@@ -385,7 +678,7 @@ export default function ScanPage() {
           </div>
 
           <details className="text-xs text-slate-600">
-            <summary className="cursor-pointer font-medium text-slate-700">View / edit raw OCR text</summary>
+            <summary className="cursor-pointer font-medium text-slate-700">View / edit raw label text</summary>
             <textarea
               rows={4}
               value={rawText}

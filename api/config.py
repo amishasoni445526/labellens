@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24 * 7  # 7 days
     frontend_origin: str = "http://localhost:3000"
+    gemini_api_key: str = ""
+    groq_api_key: str = ""
     environment: str = "development"
     max_upload_bytes: int = 4 * 1024 * 1024  # 4 MB (< Vercel 4.5 MB limit)
     rate_limit_scans_per_hour: int = 30

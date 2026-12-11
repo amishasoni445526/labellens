@@ -7,6 +7,7 @@ import DisclaimerBanner from '../components/DisclaimerBanner';
 import ScoreBadge from '../components/ScoreBadge';
 import AllergenAlert from '../components/AllergenAlert';
 import IngredientCard from '../components/IngredientCard';
+import CustomHealthReportCard from '../components/CustomHealthReportCard';
 
 export default function ResultsPage() {
   const { id } = useParams();
@@ -39,17 +40,31 @@ export default function ResultsPage() {
   async function handleRunLocalAi() {
     if (!scan?.unknown_ingredients?.length) return;
     setAiStatus('running');
-    setAiProgress('Loading small local model in browser...');
+    setAiProgress('Explaining ingredients with Groq AI...');
     try {
-      const explained = await explainUnknownIngredientsLocally(
-        scan.unknown_ingredients,
-        (info) => {
-          setAiProgress(`Downloading browser model (${info.progress || 0}%)...`);
+      let cachedRows = null;
+      try {
+        const groqRes = await apiClient.post('/ingredients/explain-groq', {
+          ingredients: scan.unknown_ingredients,
+        });
+        cachedRows = groqRes.data;
+      } catch {
+        // Fallback to browser Transformers.js if GROQ_API_KEY is unset or unavailable
+        setAiProgress('Loading small local model in browser...');
+        const explained = await explainUnknownIngredientsLocally(
+          scan.unknown_ingredients,
+          (info) => {
+            setAiProgress(`Downloading browser model (${info.progress || 0}%)...`);
+          }
+        );
+        if (explained.length > 0) {
+          const res = await apiClient.post('/ingredients/cache', explained);
+          cachedRows = res.data;
         }
-      );
-      if (explained.length > 0) {
-        const res = await apiClient.post('/ingredients/cache', explained);
-        const byNorm = Object.fromEntries(res.data.map((item) => [item.normalized_name, item]));
+      }
+
+      if (cachedRows?.length > 0) {
+        const byNorm = Object.fromEntries(cachedRows.map((item) => [item.normalized_name, item]));
         setScan((prev) => ({
           ...prev,
           unknown_ingredients: [],
@@ -59,7 +74,7 @@ export default function ResultsPage() {
       setAiStatus('done');
     } catch (err) {
       setAiProgress('');
-      setError(extractApiError(err, 'Local AI explanation failed.'));
+      setError(extractApiError(err, 'Ingredient explanation failed.'));
       setAiStatus('idle');
     }
   }
@@ -116,6 +131,8 @@ export default function ResultsPage() {
         score={scan.score_numeric}
         breakdown={scan.score_breakdown}
       />
+
+      <CustomHealthReportCard report={scan.health_report} />
 
       <AllergenAlert allergens={scan.allergens} />
 
