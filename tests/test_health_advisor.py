@@ -30,6 +30,33 @@ def test_pcod_user_high_sugar_product_returns_avoid() -> None:
     )
     assert report.verdict == "Avoid"
     assert report.safe_serving_grams == 0
+
+
+def test_missing_nutrition_evaluates_ingredients_without_fake_zeros() -> None:
+    user = User(
+        email="pcod2@example.com",
+        username="pcod2",
+        password_hash="x",
+        gender="female",
+        weight_kg=60.0,
+        height_cm=162.0,
+        fitness_goal="general_wellness",
+        medical_conditions_json=["PCOD / PCOS", "Hypertension (High BP)"],
+    )
+    score = calculate_nutrition_score(NutritionInput(), "100g")
+    report = generate_custom_health_report(
+        user=user,
+        product_name="NAMKEEN",
+        ingredients=["Rice Meal (44%)", "Corn Meal (23%)", "Edible Vegetable Oil", "Iodised Salt", "Sugar", "Maltodextrin"],
+        score_result=score,
+        allergens=[],
+    )
+    assert report.verdict == "Limit"
+    assert report.safe_serving_grams == 25
+    joined = " ".join(report.condition_impacts)
+    assert "0.0g/100g" not in joined
+    assert "0 kcal" not in report.gym_fitness_fit
+    assert "rice meal" in joined.lower() or "maltodextrin" in joined.lower()
     assert any("PCOD/PCOS" in line for line in report.condition_impacts)
 
 
@@ -83,3 +110,30 @@ def test_celiac_user_wheat_product_is_hard_avoid() -> None:
     )
     assert report.verdict == "Avoid"
     assert report.safe_serving_grams == 0
+
+
+def test_missing_nutrition_evaluates_ingredients_without_fake_zeros() -> None:
+    user = User(
+        email="pcod2@example.com",
+        username="pcod2",
+        password_hash="x",
+        gender="female",
+        weight_kg=60.0,
+        height_cm=162.0,
+        fitness_goal="general_wellness",
+        medical_conditions_json=["PCOD / PCOS", "Hypertension (High BP)"],
+    )
+    score = calculate_nutrition_score(NutritionInput(), "100g")
+    report = generate_custom_health_report(
+        user=user,
+        product_name="NAMKEEN",
+        ingredients=["Rice Meal (44%)", "Corn Meal (23%)", "Edible Vegetable Oil", "Iodised Salt", "Sugar", "Maltodextrin"],
+        score_result=score,
+        allergens=[],
+    )
+    assert report.verdict == "Limit"
+    assert report.safe_serving_grams == 25
+    joined = " ".join(report.condition_impacts)
+    assert "0.0g/100g" not in joined
+    assert "0 kcal" not in report.gym_fitness_fit
+    assert "rice meal" in joined.lower() or "maltodextrin" in joined.lower()
