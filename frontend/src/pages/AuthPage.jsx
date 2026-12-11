@@ -4,7 +4,6 @@ import { Lock, Mail, User } from 'lucide-react';
 import { useAuth } from '../api/AuthContext';
 import { extractApiError } from '../api/client';
 import { FITNESS_GOALS, GENDERS, MEDICAL_CONDITIONS } from '../constants/healthOptions';
-import DisclaimerBanner from '../components/DisclaimerBanner';
 
 export default function AuthPage() {
   const [mode, setMode] = useState('login');
@@ -304,8 +303,6 @@ export default function AuthPage() {
           </button>
         </form>
       </div>
-
-      <DisclaimerBanner />
     </div>
   );
 }

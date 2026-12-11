@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { apiClient, extractApiError } from '../api/client';
-import DisclaimerBanner from '../components/DisclaimerBanner';
 
 const METRICS = [
   ['energy_kj', 'Energy (kJ / 100g)'],
@@ -85,8 +84,6 @@ export default function ComparePage() {
         <h1 className="text-2xl font-bold text-slate-900">Compare Two Products</h1>
         <p className="text-sm text-slate-600">Side-by-side nutrition score, per-100g macros, and allergens.</p>
       </div>
-
-      <DisclaimerBanner />
 
       {allScans.length >= 2 && (
         <form onSubmit={handleCompareSubmit} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">

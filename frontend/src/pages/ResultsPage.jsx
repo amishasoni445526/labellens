@@ -3,7 +3,6 @@ import { Link, useLocation, useParams } from 'react-router-dom';
 import { ArrowLeft, Bot, Loader2, AlertTriangle } from 'lucide-react';
 import { apiClient, extractApiError } from '../api/client';
 import { explainUnknownIngredientsLocally } from '../services/localAi';
-import DisclaimerBanner from '../components/DisclaimerBanner';
 import ScoreBadge from '../components/ScoreBadge';
 import AllergenAlert from '../components/AllergenAlert';
 import IngredientCard from '../components/IngredientCard';
@@ -114,8 +113,6 @@ export default function ResultsPage() {
           </p>
         </div>
       </div>
-
-      <DisclaimerBanner text={scan.disclaimer} />
 
       {scan.ocr_confidence > 0 && scan.ocr_confidence < 55 && (
         <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-sm text-amber-900">

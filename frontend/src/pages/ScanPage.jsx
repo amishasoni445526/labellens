@@ -16,7 +16,6 @@ import { compressLabelImage } from '../services/imageCompress';
 import { extractLabelText } from '../services/ocrWorker';
 import { parseLabelText, splitIngredientsList } from '../services/labelParser';
 import { decodeBarcodeFromFile, startLiveBarcodeCamera } from '../services/barcodeScanner';
-import DisclaimerBanner from '../components/DisclaimerBanner';
 
 const EMPTY_NUTRITION = {
   energy_kcal: '',
@@ -326,11 +325,9 @@ export default function ScanPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Analyze a Packaged Food Product</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Scan a product barcode via Open Food Facts for exact data, or use in-browser Photo OCR.
+          Scan a product barcode via Open Food Facts for exact data, or use Groq Vision / Photo OCR.
         </p>
       </div>
-
-      <DisclaimerBanner />
 
       {error && (
         <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-800">
