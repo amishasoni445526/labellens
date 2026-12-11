@@ -10,6 +10,8 @@ TEST_DB_PATH = Path(__file__).parent / "test_suite.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH.as_posix()}"
 os.environ["JWT_SECRET"] = "test-secret-key-at-least-32-characters-long"
 os.environ["BLOB_READ_WRITE_TOKEN"] = ""
+os.environ["GROQ_API_KEY"] = ""
+os.environ["GEMINI_API_KEY"] = ""
 
 from api.database import Base, engine  # noqa: E402
 from api.index import app  # noqa: E402
