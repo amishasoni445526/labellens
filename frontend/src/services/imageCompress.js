@@ -2,8 +2,8 @@ const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_INPUT_BYTES = 15 * 1024 * 1024;
 
 /**
- * Create a high-pass inverted OCR image (for white text on blue/dark/colored wrappers)
- * using Canvas box blur subtraction so glossy glare & shadows are neutralized.
+ * Create a high-pass inverted OCR image (for white text on dark/colored wrappers).
+ * Called lazily ONLY when Groq Vision fails and browser Tesseract fallback runs.
  */
 function buildInvertedHighPassUrl(sourceCanvas) {
   const w = sourceCanvas.width;
@@ -31,7 +31,6 @@ function buildInvertedHighPassUrl(sourceCanvas) {
   const outData = out.data;
 
   for (let i = 0; i < fgData.length; i += 4) {
-    // White text on dark/colored background has fg > bg -> invert to black on white
     const diff = Math.max(0, fgData[i] - bgData[i]);
     const val = Math.max(0, 255 - Math.min(255, diff * 5));
     outData[i] = val;
@@ -45,10 +44,9 @@ function buildInvertedHighPassUrl(sourceCanvas) {
 }
 
 /**
- * Resize and compress a food label image client-side to <= 1600px JPEG
- * so uploads stay fast and comfortably under Vercel's 4.5 MB body limit.
- * Also prepares upscaled standard + inverted OCR canvases for dark-on-light
- * and white-on-colored packaging (e.g., blue/red snack packets).
+ * Fast client-side resize/JPEG compression (<=1600px).
+ * Heavy Tesseract preprocessing canvases are deferred to prepareOcrCanvases()
+ * so Groq Vision scans feel instant on mobile phones.
  */
 export async function compressLabelImage(file, maxDim = 1600, quality = 0.82) {
   if (!file) {
@@ -89,38 +87,10 @@ export async function compressLabelImage(file, maxDim = 1600, quality = 0.82) {
     });
 
     const previewUrl = canvas.toDataURL('image/jpeg', quality);
-
-    // Upscale small images so Tesseract LSTM gets ~25-35px character height
-    const ocrScale = width < 1300 ? Math.min(2.5, 1440 / width) : 1;
-    const ocrW = Math.round(width * ocrScale);
-    const ocrH = Math.round(height * ocrScale);
-
-    const ocrBaseCanvas = document.createElement('canvas');
-    ocrBaseCanvas.width = ocrW;
-    ocrBaseCanvas.height = ocrH;
-    const ocrBaseCtx = ocrBaseCanvas.getContext('2d');
-    ocrBaseCtx.imageSmoothingEnabled = true;
-    ocrBaseCtx.imageSmoothingQuality = 'high';
-    ocrBaseCtx.drawImage(canvas, 0, 0, ocrW, ocrH);
-
-    // 1) Standard grayscale + contrast (best for dark text on white labels)
-    const stdCanvas = document.createElement('canvas');
-    stdCanvas.width = ocrW;
-    stdCanvas.height = ocrH;
-    const stdCtx = stdCanvas.getContext('2d');
-    stdCtx.filter = 'grayscale(100%) contrast(140%)';
-    stdCtx.drawImage(ocrBaseCanvas, 0, 0);
-    const ocrDataUrl = stdCanvas.toDataURL('image/png');
-
-    // 2) Inverted high-pass grayscale (best for white text on colored/glossy packets)
-    const ocrInvertedUrl = buildInvertedHighPassUrl(ocrBaseCanvas);
-
     const compressedFile = new File([compressedBlob], 'label.jpg', { type: 'image/jpeg' });
     return {
       compressedFile,
       previewUrl,
-      ocrDataUrl,
-      ocrInvertedUrl,
       width,
       height,
       sizeBytes: compressedFile.size,
@@ -128,4 +98,40 @@ export async function compressLabelImage(file, maxDim = 1600, quality = 0.82) {
   } finally {
     URL.revokeObjectURL(bitmapUrl);
   }
+}
+
+/**
+ * Lazy preprocessing helper for browser Tesseract.js fallback (dual polarity).
+ */
+export async function prepareOcrCanvases(previewUrl) {
+  const img = await new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not decode preview image for browser OCR.'));
+    el.src = previewUrl;
+  });
+
+  const ocrScale = img.width < 1300 ? Math.min(2.5, 1440 / img.width) : 1;
+  const ocrW = Math.round(img.width * ocrScale);
+  const ocrH = Math.round(img.height * ocrScale);
+
+  const ocrBaseCanvas = document.createElement('canvas');
+  ocrBaseCanvas.width = ocrW;
+  ocrBaseCanvas.height = ocrH;
+  const ocrBaseCtx = ocrBaseCanvas.getContext('2d');
+  ocrBaseCtx.imageSmoothingEnabled = true;
+  ocrBaseCtx.imageSmoothingQuality = 'high';
+  ocrBaseCtx.drawImage(img, 0, 0, ocrW, ocrH);
+
+  const stdCanvas = document.createElement('canvas');
+  stdCanvas.width = ocrW;
+  stdCanvas.height = ocrH;
+  const stdCtx = stdCanvas.getContext('2d');
+  stdCtx.filter = 'grayscale(100%) contrast(140%)';
+  stdCtx.drawImage(ocrBaseCanvas, 0, 0);
+
+  return {
+    ocrDataUrl: stdCanvas.toDataURL('image/png'),
+    ocrInvertedUrl: buildInvertedHighPassUrl(ocrBaseCanvas),
+  };
 }
