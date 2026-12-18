@@ -64,3 +64,23 @@ def validate_and_upload_image(image_bytes: bytes, filename: str | None = None) -
 
     # Local dev / automated test fallback when BLOB_READ_WRITE_TOKEN is unset
     return f"local://{blob_path}"
+
+
+def delete_blob_image(image_url: str) -> None:
+    """Best-effort deletion of a stored Vercel Blob image when a scan is deleted."""
+    if not image_url or not image_url.startswith("http"):
+        return
+    if "blob.vercel-storage.com" not in image_url:
+        return
+    settings = get_settings()
+    has_blob_auth = bool(settings.blob_read_write_token or os.getenv("VERCEL_OIDC_TOKEN"))
+    if not has_blob_auth:
+        return
+    try:
+        if hasattr(vercel_blob_sync, "delete_blob"):
+            vercel_blob_sync.delete_blob(image_url)
+        elif hasattr(vercel_blob_sync, "delete"):
+            vercel_blob_sync.delete(image_url)
+    except Exception:
+        # Don't fail scan deletion if blob cleanup fails
+        pass

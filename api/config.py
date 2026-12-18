@@ -26,10 +26,21 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 4 * 1024 * 1024  # 4 MB (< Vercel 4.5 MB limit)
     rate_limit_scans_per_hour: int = 30
     rate_limit_auth_per_15m: int = 20
+    rate_limit_ocr_per_hour: int = 40
+    rate_limit_barcode_per_hour: int = 120
+    rate_limit_ai_per_hour: int = 60
 
     @property
     def is_production(self) -> bool:
         return self.environment.lower() == "production"
+
+    def validate_production_secrets(self) -> None:
+        if self.is_production and (
+            len(self.jwt_secret) < 32 or self.jwt_secret.startswith("dev-insecure-secret")
+        ):
+            raise RuntimeError(
+                "Insecure JWT_SECRET in production. Set a strong random secret (>=32 chars)."
+            )
 
 
 @lru_cache

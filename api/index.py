@@ -10,6 +10,7 @@ from api.routers.auth import router as auth_router
 from api.routers.barcode import router as barcode_router
 from api.routers.health import router as health_router
 from api.routers.ingredients import router as ingredients_router
+from api.routers.intake import router as intake_router
 from api.routers.ocr import router as ocr_router
 from api.routers.scans import router as scans_router
 
@@ -18,15 +19,16 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings.validate_production_secrets()
     if is_sqlite:
         init_db()
     yield
 
 
 app = FastAPI(
-    title="AI Product Label Analyzer API",
-    version="0.1.0",
-    description="Deterministic nutrition scoring, allergen detection, scan history, and knowledge caching.",
+    title="LabelLens API",
+    version="0.2.0",
+    description="Deterministic nutrition scoring, allergen & dietary checks, personalized health verdicts, daily intake tracking, and knowledge caching.",
     lifespan=lifespan,
 )
 
@@ -48,3 +50,4 @@ app.include_router(barcode_router)
 app.include_router(ocr_router)
 app.include_router(scans_router)
 app.include_router(ingredients_router)
+app.include_router(intake_router)

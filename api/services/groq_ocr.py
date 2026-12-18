@@ -194,7 +194,7 @@ def explain_ingredients_with_groq(unknown_names: list[str]) -> list[dict[str, st
                 "category": str(entry.get("category") or "ingredient")[:80],
                 "explanation": str(entry.get("explanation") or "Food formulation ingredient.")[:2000],
                 "health_concerns": str(entry.get("health_concerns") or "None commonly reported.")[:1000],
-                "source": "client_ai",
+                "source": "groq_ai",
             }
         )
     return results
