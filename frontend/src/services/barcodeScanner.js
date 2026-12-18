@@ -21,7 +21,7 @@ export async function decodeBarcodeFromFile(file) {
 
 /**
  * Start live camera barcode scanning attached to a <video> element.
- * Returns a cleanup/stop function.
+ * Returns { stop, toggleTorch, supportsTorch }.
  */
 export async function startLiveBarcodeCamera(videoElement, onDetected, onError) {
   const reader = new BrowserMultiFormatReader();
@@ -46,12 +46,28 @@ export async function startLiveBarcodeCamera(videoElement, onDetected, onError) 
     }
   );
 
-  return () => {
-    stopped = true;
-    try {
-      controls.stop();
-    } catch {
-      // ignore
-    }
+  const track = videoElement?.srcObject?.getVideoTracks?.()[0];
+  const caps = typeof track?.getCapabilities === 'function' ? track.getCapabilities() : {};
+  const supportsTorch = Boolean(caps?.torch);
+
+  return {
+    supportsTorch,
+    async toggleTorch(enabled) {
+      if (!track || !supportsTorch) return false;
+      try {
+        await track.applyConstraints({ advanced: [{ torch: enabled }] });
+        return enabled;
+      } catch {
+        return false;
+      }
+    },
+    stop() {
+      stopped = true;
+      try {
+        controls.stop();
+      } catch {
+        // ignore
+      }
+    },
   };
 }

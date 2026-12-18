@@ -26,11 +26,15 @@ def enforce_rate_limit(
     """Record a request hit and raise HTTP 429 if the sliding window quota is exceeded."""
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(seconds=window_seconds)
+    stale_cutoff = now - timedelta(days=1)
 
     db.execute(
         delete(RateLimitEntry).where(
-            RateLimitEntry.bucket_key == bucket_key,
-            RateLimitEntry.created_at < cutoff,
+            (
+                (RateLimitEntry.bucket_key == bucket_key)
+                & (RateLimitEntry.created_at < cutoff)
+            )
+            | (RateLimitEntry.created_at < stale_cutoff)
         )
     )
 

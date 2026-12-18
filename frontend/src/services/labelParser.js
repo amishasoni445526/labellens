@@ -39,19 +39,17 @@ function matchNumber(text, regex) {
 /**
  * Deterministic structured parser converting raw OCR text into
  * { serving_size, ingredients, nutrition }.
+ * Handles both EU/Indian labels (kcal/kJ, Total/Added Sugars) and US labels ("Calories 120").
  */
 export function parseLabelText(rawText) {
   const text = (rawText || '').replace(/\r/g, '\n');
 
-  // Extract serving size
   const servingMatch = text.match(/serving\s*size\s*[:\-]?\s*([^\n]{2,45})/i);
   const servingSize = servingMatch ? servingMatch[1].trim() : '100g';
 
-  // Detect whether values are per 100g/100ml or per serving
   const isPer100 = /per\s*100\s*(g|ml)/i.test(text);
   const basis = isPer100 ? 'per_100g' : servingMatch ? 'per_serving' : 'per_100g';
 
-  // Extract ingredients block (stop before Nutrition/Contains/Storage/Manufactured)
   let ingredientsBlock = '';
   const ingMatch = text.match(
     /ingredients?\s*[:\-]?\s*([\s\S]+?)(?=\n\s*(?:nutrition|allergen|contains|storage|best before|manufactured|net weight|$))/i
@@ -61,13 +59,21 @@ export function parseLabelText(rawText) {
   }
   const ingredients = splitIngredientsList(ingredientsBlock);
 
-  // Extract nutrition metrics (handles multi-column Per 100g | Per Serve tables by taking first column)
-  const energyKcal = matchNumber(text, /(?:energy|calories)[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*k?cal/i);
+  const energyKcal =
+    matchNumber(text, /(?:energy|calories)[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*k?cal/i) ??
+    matchNumber(text, /\bcalories\s*[:\-]?\s*(\d+(?:\.\d+)?)\b/i);
   const energyKj = matchNumber(text, /energy[\s\S]{0,35}?(\d+(?:\.\d+)?)\s*kj/i);
-  const sugarsG = matchNumber(text, /(?:total\s*)?sugars?[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
+  const addedSugarsG = matchNumber(text, /added\s*sugars?[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
+  const sugarsG =
+    matchNumber(text, /total\s*sugars?[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i) ??
+    matchNumber(text, /(?<!added\s)sugars?[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
   const satFatG = matchNumber(text, /saturated\s*fat(?:ty\s*acids)?[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
   const transFatG = matchNumber(text, /trans\s*fat(?:ty\s*acids)?[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
-  const sodiumMg = matchNumber(text, /sodium[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*mg/i);
+  let sodiumMg = matchNumber(text, /sodium[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*mg/i);
+  if (sodiumMg === null) {
+    const sodiumG = matchNumber(text, /sodium[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g\b/i);
+    if (sodiumG !== null) sodiumMg = Math.round(sodiumG * 1000 * 100) / 100;
+  }
   const saltG = matchNumber(text, /salt[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
   const fibreG = matchNumber(text, /(?:dietary\s*)?fib(?:er|re)[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
   const proteinG = matchNumber(text, /protein[^\n\d]{0,16}(\d+(?:\.\d+)?)\s*g/i);
@@ -79,6 +85,7 @@ export function parseLabelText(rawText) {
       energy_kcal: energyKcal,
       energy_kj: energyKj,
       sugars_g: sugarsG,
+      added_sugars_g: addedSugarsG,
       saturated_fat_g: satFatG,
       trans_fat_g: transFatG,
       sodium_mg: sodiumMg,

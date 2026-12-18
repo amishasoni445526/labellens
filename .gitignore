@@ -5,6 +5,8 @@ __pycache__/
 *.pyo
 .pytest_cache/
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
 *.traineddata
 
@@ -12,12 +14,19 @@ __pycache__/
 node_modules/
 frontend/node_modules/
 frontend/dist/
+frontend/dist-ssr/
+coverage/
 
 # Env / Vercel / Secrets
 .env
 .env.*
 !.env.example
 .vercel/
+
+# Logs / Temporary / Local tunnel binaries
+*.log
+*.tmp
+cloudflared.exe
 
 # Agentic development & internal planning docs
 PLAN.md
@@ -27,6 +36,8 @@ implementation_plan*.md
 .claude/
 .cursor/
 
-# Editor
+# Editor / OS
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db

@@ -70,3 +70,23 @@ def test_missing_fields_add_partial_data_note() -> None:
     res = calculate_nutrition_score(partial, "100g")
     assert any("Partial nutrition data" in note for note in res["notes"])
     assert 0 <= res["score_numeric"] <= 100
+
+
+def test_completely_empty_nutrition_returns_na_instead_of_fake_a() -> None:
+    empty = NutritionInput()
+    res = calculate_nutrition_score(empty, "100g")
+    assert res["score_grade"] == "N/A"
+    assert res["score_numeric"] is None
+    assert res["is_complete"] is False
+    assert any("No nutrition values" in note for note in res["notes"])
+
+
+def test_beverage_scoring_penalizes_sugary_soda() -> None:
+    soda = NutritionInput(energy_kcal=42, sugars_g=10.6, basis="per_100g")
+    res = calculate_nutrition_score(soda, "100ml", product_category="beverage")
+    assert res["product_category"] == "beverage"
+    assert res["score_grade"] in ("D", "E")
+
+    water = NutritionInput(energy_kcal=0, sugars_g=0, salt_g=0, basis="per_100g")
+    w_res = calculate_nutrition_score(water, "100ml", product_category="beverage")
+    assert w_res["score_grade"] == "A"
