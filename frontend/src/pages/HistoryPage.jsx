@@ -7,6 +7,7 @@ import {
   Star,
   Search,
   Download,
+  ShoppingBasket,
 } from 'lucide-react';
 import { apiClient, extractApiError } from '../api/client';
 
@@ -31,38 +32,45 @@ export default function HistoryPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Filters
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState('');
   const [verdictFilter, setVerdictFilter] = useState('');
   const [favOnly, setFavOnly] = useState(false);
 
   const navigate = useNavigate();
 
+  // 250ms debounce to avoid hammering API per keystroke
   useEffect(() => {
-    let active = true;
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     const params = new URLSearchParams();
-    if (query.trim()) params.set('q', query.trim());
+    if (debouncedQuery) params.set('q', debouncedQuery);
     if (gradeFilter) params.set('grade', gradeFilter);
     if (verdictFilter) params.set('verdict', verdictFilter);
     if (favOnly) params.set('favorites_only', 'true');
 
     setLoading(true);
     apiClient
-      .get(`/scans?${params.toString()}`)
+      .get(`/scans?${params.toString()}`, { signal: controller.signal })
       .then((res) => {
-        if (active) setScans(res.data || []);
+        setScans(res.data || []);
+        setError('');
       })
       .catch((err) => {
-        if (active) setError(extractApiError(err, 'Failed to load scan history.'));
+        if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') return;
+        setError(extractApiError(err, 'Failed to load scan history.'));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
-    return () => {
-      active = false;
-    };
-  }, [query, gradeFilter, verdictFilter, favOnly]);
+
+    return () => controller.abort();
+  }, [debouncedQuery, gradeFilter, verdictFilter, favOnly]);
 
   function toggleSelect(id) {
     setSelected((prev) => {
@@ -93,6 +101,12 @@ export default function HistoryPage() {
     }
   }
 
+  function showSafeGroceryList() {
+    setFavOnly(true);
+    setVerdictFilter('Safe');
+    setGradeFilter('');
+  }
+
   function goCompare() {
     if (selected.length >= 2) {
       navigate(`/compare?ids=${selected.join(',')}`);
@@ -108,7 +122,15 @@ export default function HistoryPage() {
             Search, favorite your safe staples, or select 2–3 products to compare.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={showSafeGroceryList}
+            className="btn-secondary inline-flex items-center gap-1.5 px-3.5 text-xs min-h-[40px]"
+          >
+            <ShoppingBasket className="h-3.5 w-3.5 text-[#0F7657]" aria-hidden="true" />
+            Safe Staples
+          </button>
           <a
             href="/api/scans/export/csv"
             className="btn-secondary inline-flex items-center gap-1.5 px-3.5 text-xs min-h-[40px]"
@@ -240,11 +262,7 @@ export default function HistoryPage() {
                         {scan.product_name}
                       </Link>
                       {scan.verdict && (
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            VERDICT_PILL[scan.verdict] || VERDICT_PILL.Limit
-                          }`}
-                        >
+                        <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${VERDICT_PILL[scan.verdict] || VERDICT_PILL.Limit}`}>
                           {scan.verdict}
                         </span>
                       )}

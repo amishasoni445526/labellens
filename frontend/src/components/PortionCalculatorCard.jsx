@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Scale, PlusCircle, Check } from 'lucide-react';
+import { Scale, PlusCircle, Check, IndianRupee } from 'lucide-react';
 import { apiClient, extractApiError } from '../api/client';
+import { localTodayIso } from '../utils/dateAndScore';
 
 function parseServingGrams(servingSize) {
   if (!servingSize) return 30;
@@ -20,6 +21,8 @@ export default function PortionCalculatorCard({
 }) {
   const defaultServing = parseServingGrams(scan?.serving_size);
   const [grams, setGrams] = useState(defaultServing);
+  const [packPrice, setPackPrice] = useState('');
+  const [packWeight, setPackWeight] = useState('');
   const [logging, setLogging] = useState(false);
   const [loggedMsg, setLoggedMsg] = useState('');
   const [error, setError] = useState('');
@@ -36,6 +39,17 @@ export default function PortionCalculatorCard({
   const sodium = per100.salt_g != null ? per100.salt_g * 400 * ratio : null;
   const fibre = per100.fibre_g != null ? per100.fibre_g * ratio : null;
   const teaspoons = sugars != null ? sugars / 4 : null;
+
+  // Value / Price-per-Protein calculator
+  const priceNum = Number(packPrice);
+  const weightNum = Number(packWeight);
+  const validPack = Number.isFinite(priceNum) && priceNum > 0 && Number.isFinite(weightNum) && weightNum > 0;
+  const packRatio = validPack ? weightNum / 100 : null;
+  const packProtein = validPack && per100.protein_g != null ? per100.protein_g * packRatio : null;
+  const packKcal = validPack && per100.energy_kj != null ? (per100.energy_kj / 4.184) * packRatio : null;
+  const packSugarTsp = validPack && per100.sugars_g != null ? (per100.sugars_g * packRatio) / 4 : null;
+  const rsPer10gProt = packProtein && packProtein > 0 ? (priceNum / packProtein) * 10 : null;
+  const rsPer100Kcal = packKcal && packKcal > 0 ? (priceNum / packKcal) * 100 : null;
 
   const presets = Array.from(new Set([defaultServing, 25, 50, 100])).sort((a, b) => a - b);
 
@@ -56,9 +70,10 @@ export default function PortionCalculatorCard({
       await apiClient.post('/log', {
         scan_id: scan.id,
         product_name: scan.product_name,
+        day_key: localTodayIso(),
         grams,
       });
-      setLoggedMsg(`Logged ${grams}g to today's intake.`);
+      setLoggedMsg(`Logged ${grams}g to today's intake (${localTodayIso()}).`);
       if (typeof onLogged === 'function') onLogged();
     } catch (err) {
       setError(extractApiError(err, 'Could not log serving.'));
@@ -168,6 +183,57 @@ export default function PortionCalculatorCard({
           );
         })}
       </div>
+
+      {/* Optional Price-per-Protein & Whole-Pack Sugar */}
+      <details className="border-t border-[#E2E6DE] pt-3 text-xs text-[#5A655D]">
+        <summary className="cursor-pointer font-semibold text-[#151B16] inline-flex items-center gap-1.5">
+          <IndianRupee className="h-3.5 w-3.5 text-[#0F7657]" aria-hidden="true" />
+          Price-per-protein &amp; whole-pack sugar check (optional)
+        </summary>
+        <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-[#5A655D] mb-1">Pack Price (₹)</label>
+            <input
+              type="number"
+              min="1"
+              placeholder="e.g. 40"
+              value={packPrice}
+              onChange={(e) => setPackPrice(e.target.value)}
+              className="input-lab font-mono text-xs min-h-[36px]"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-[#5A655D] mb-1">Pack Weight (g/ml)</label>
+            <input
+              type="number"
+              min="1"
+              placeholder="e.g. 120"
+              value={packWeight}
+              onChange={(e) => setPackWeight(e.target.value)}
+              className="input-lab font-mono text-xs min-h-[36px]"
+            />
+          </div>
+          {validPack && (
+            <>
+              <div className="rounded-xl border border-[#E2E6DE] bg-[#F6F7F4] p-2.5 text-center">
+                <p className="text-[10px] font-bold text-[#5A655D]">Cost / 10g Protein</p>
+                <p className="font-mono text-sm font-extrabold text-[#151B16]">
+                  {rsPer10gProt != null ? `₹${rsPer10gProt.toFixed(1)}` : '—'}
+                </p>
+                {rsPer100Kcal != null && (
+                  <p className="text-[10px] text-[#5A655D]">₹{rsPer100Kcal.toFixed(1)} / 100 kcal</p>
+                )}
+              </div>
+              <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-2.5 text-center">
+                <p className="text-[10px] font-bold text-[#92400E]">Whole-Pack Sugar</p>
+                <p className="font-mono text-sm font-extrabold text-[#92400E]">
+                  {packSugarTsp != null ? `${packSugarTsp.toFixed(1)} tsp` : '—'}
+                </p>
+              </div>
+            </>
+          )}
+        </div>
+      </details>
     </section>
   );
 }

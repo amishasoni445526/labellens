@@ -1,11 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Trash2, Plus, Calendar, Flame, ScanLine } from 'lucide-react';
+import { Trash2, Plus, Calendar, Flame, ScanLine, TrendingUp } from 'lucide-react';
 import { apiClient, extractApiError } from '../api/client';
-
-function todayIso() {
-  return new Date().toISOString().slice(0, 10);
-}
+import { localTodayIso } from '../utils/dateAndScore';
 
 const BUDGET_CARDS = [
   { key: 'calories_kcal', label: 'Calories', unit: 'kcal', goodHigh: false },
@@ -17,12 +14,12 @@ const BUDGET_CARDS = [
 ];
 
 export default function DailyLogPage() {
-  const [day, setDay] = useState(todayIso());
+  const [day, setDay] = useState(localTodayIso());
   const [data, setData] = useState({ entries: [], totals: {}, budget: {} });
+  const [weekly, setWeekly] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Quick manual entry
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({
     product_name: '',
@@ -38,8 +35,12 @@ export default function DailyLogPage() {
     setLoading(true);
     setError('');
     try {
-      const res = await apiClient.get(`/log?day=${targetDay}`);
-      setData(res.data);
+      const [dayRes, weekRes] = await Promise.all([
+        apiClient.get(`/log?day=${targetDay}`),
+        apiClient.get(`/log/summary/weekly?end_day=${targetDay}`).catch(() => ({ data: null })),
+      ]);
+      setData(dayRes.data);
+      setWeekly(weekRes.data);
     } catch (err) {
       setError(extractApiError(err, 'Could not load daily log.'));
     } finally {
@@ -85,13 +86,17 @@ export default function DailyLogPage() {
     }
   }
 
+  const maxWeekCal = weekly
+    ? Math.max(data.budget?.calories_kcal || 2000, ...(weekly.days || []).map((d) => d.calories_kcal))
+    : 2000;
+
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 sm:py-8 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-[#151B16]">Daily Intake Log</h1>
           <p className="text-sm text-[#5A655D]">
-            Track logged servings against your personalized calorie, protein, sugar &amp; sodium limits.
+            Track local-day servings against your personalized calorie, protein, sugar &amp; sodium targets.
           </p>
         </div>
 
@@ -165,9 +170,7 @@ export default function DailyLogPage() {
             ))}
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowAdd(false)} className="btn-secondary px-4 text-xs">
-              Cancel
-            </button>
+            <button type="button" onClick={() => setShowAdd(false)} className="btn-secondary px-4 text-xs">Cancel</button>
             <button type="submit" disabled={saving} className="btn-primary px-5 text-xs">
               {saving ? 'Saving...' : 'Add Entry'}
             </button>
@@ -182,24 +185,16 @@ export default function DailyLogPage() {
           const target = data.budget?.[b.key] ?? 1;
           const pct = Math.min(100, Math.round((val / target) * 100));
           const over = !b.goodHigh && val > target;
-          const barCls = over
-            ? 'bg-[#B91C1C]'
-            : !b.goodHigh && pct >= 75
-              ? 'bg-[#D97706]'
-              : 'bg-[#0F7657]';
+          const barCls = over ? 'bg-[#B91C1C]' : !b.goodHigh && pct >= 75 ? 'bg-[#D97706]' : 'bg-[#0F7657]';
           return (
             <div key={b.key} className="lab-card p-4 space-y-2">
               <div className="flex items-center justify-between text-xs font-semibold text-[#5A655D]">
                 <span>{b.label}</span>
-                <span className={`font-mono tabular-nums ${over ? 'text-[#B91C1C] font-bold' : ''}`}>
-                  {pct}%
-                </span>
+                <span className={`font-mono tabular-nums ${over ? 'text-[#B91C1C] font-bold' : ''}`}>{pct}%</span>
               </div>
               <p className="font-mono text-xl font-extrabold text-[#151B16] tabular-nums">
                 {b.unit === 'kcal' || b.unit === 'mg' ? Math.round(val) : val.toFixed(1)}
-                <span className="ml-1 text-xs font-medium text-[#5A655D]">
-                  / {target} {b.unit}
-                </span>
+                <span className="ml-1 text-xs font-medium text-[#5A655D]">/ {target} {b.unit}</span>
               </p>
               <div className="h-2 w-full rounded-full bg-[#EEF1EB] overflow-hidden">
                 <div className={`h-full rounded-full transition-all ${barCls}`} style={{ width: `${pct}%` }} />
@@ -209,14 +204,66 @@ export default function DailyLogPage() {
         })}
       </section>
 
+      {/* Weekly Nutrition Digest */}
+      {weekly && (
+        <section className="lab-card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-bold text-[#151B16]">
+              <TrendingUp className="h-4 w-4 text-[#0F7657]" aria-hidden="true" />
+              7-Day Nutrition Digest
+            </h2>
+            <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+              <span className="rounded-full bg-[#ECFDF3] border border-[#BBF7D0] px-2.5 py-0.5 text-[#15803D]">
+                Safe: {weekly.scan_verdicts?.Safe ?? 0}
+              </span>
+              <span className="rounded-full bg-[#FFFBEB] border border-[#FDE68A] px-2.5 py-0.5 text-[#B45309]">
+                Limit: {weekly.scan_verdicts?.Limit ?? 0}
+              </span>
+              <span className="rounded-full bg-[#FEF2F2] border border-[#FECACA] px-2.5 py-0.5 text-[#B91C1C]">
+                Avoid: {weekly.scan_verdicts?.Avoid ?? 0}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-7 gap-2 items-end h-24 pt-2">
+            {(weekly.days || []).map((d) => {
+              const hPct = Math.max(6, Math.round((d.calories_kcal / maxWeekCal) * 100));
+              const isSelected = d.day_key === day;
+              return (
+                <button
+                  key={d.day_key}
+                  type="button"
+                  onClick={() => setDay(d.day_key)}
+                  className="flex flex-col items-center gap-1 h-full justify-end"
+                  title={`${d.day_key}: ${Math.round(d.calories_kcal)} kcal`}
+                >
+                  <div className="w-full max-w-[34px] rounded-t-lg bg-[#EEF1EB] h-16 flex items-end overflow-hidden">
+                    <div
+                      className={`w-full rounded-t-lg transition-all ${isSelected ? 'bg-[#0F7657]' : 'bg-[#73B59E]'}`}
+                      style={{ height: `${hPct}%` }}
+                    />
+                  </div>
+                  <span className={`font-mono text-[10px] ${isSelected ? 'font-bold text-[#0F7657]' : 'text-[#5A655D]'}`}>
+                    {d.day_key.slice(8)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="text-xs text-[#5A655D] font-mono tabular-nums">
+            Logged-day avg: {Math.round(weekly.averages?.calories_kcal || 0)} kcal · P {weekly.averages?.protein_g || 0}g · Sugar {weekly.averages?.sugars_g || 0}g · Na {Math.round(weekly.averages?.sodium_mg || 0)}mg
+            {weekly.avg_score_7d != null ? ` · Avg scan score ${weekly.avg_score_7d}/100` : ''}
+          </p>
+        </section>
+      )}
+
       {/* Logged Items */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-base font-bold text-[#151B16]">
-            <Flame className="h-4.5 w-4.5 text-[#0F7657]" aria-hidden="true" />
-            Logged Servings ({data.entries?.length || 0})
-          </h2>
-        </div>
+        <h2 className="flex items-center gap-2 text-base font-bold text-[#151B16]">
+          <Flame className="h-4.5 w-4.5 text-[#0F7657]" aria-hidden="true" />
+          Logged Servings ({data.entries?.length || 0})
+        </h2>
 
         {loading ? (
           <div className="space-y-2.5">
@@ -240,10 +287,7 @@ export default function DailyLogPage() {
               <li key={entry.id} className="lab-card p-4 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   {entry.scan_id ? (
-                    <Link
-                      to={`/results/${entry.scan_id}`}
-                      className="font-bold text-sm text-[#151B16] hover:text-[#0F7657] truncate block"
-                    >
+                    <Link to={`/results/${entry.scan_id}`} className="font-bold text-sm text-[#151B16] hover:text-[#0F7657] truncate block">
                       {entry.product_name}
                     </Link>
                   ) : (

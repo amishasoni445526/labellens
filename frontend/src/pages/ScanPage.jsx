@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Camera,
@@ -15,17 +15,17 @@ import {
   ShieldCheck,
   ArrowRight,
   Clock,
+  History,
 } from 'lucide-react';
 import { apiClient, extractApiError } from '../api/client';
 import { useAuth } from '../api/AuthContext';
-import { compressLabelImage } from '../services/imageCompress';
-import { extractLabelText } from '../services/ocrWorker';
 import { parseLabelText, splitIngredientsList } from '../services/labelParser';
-import { decodeBarcodeFromFile, startLiveBarcodeCamera } from '../services/barcodeScanner';
 import { PRODUCT_CATEGORIES } from '../constants/healthOptions';
+import { computeDraftScore } from '../utils/dateAndScore';
 
 const EMPTY_NUTRITION = {
   energy_kcal: '',
+  energy_kj: '',
   sugars_g: '',
   saturated_fat_g: '',
   trans_fat_g: '',
@@ -65,6 +65,8 @@ export default function ScanPage() {
 
   const [scanMode, setScanMode] = useState('barcode'); // barcode | search | photo
   const [barcodeInput, setBarcodeInput] = useState('');
+  const [activeBarcode, setActiveBarcode] = useState('');
+  const [previousScan, setPreviousScan] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
   const [searching, setSearching] = useState(false);
@@ -78,8 +80,8 @@ export default function ScanPage() {
   const [offImageUrl, setOffImageUrl] = useState('');
   const [offMeta, setOffMeta] = useState({});
 
-  const [stage, setStage] = useState('idle'); // idle | compressing | ocr | lookup | review | submitting
-  const [ocrEngine, setOcrEngine] = useState('groq'); // groq | browser
+  const [stage, setStage] = useState('idle');
+  const [ocrEngine, setOcrEngine] = useState('groq');
   const [ocrProgress, setOcrProgress] = useState(0);
   const [ocrConfidence, setOcrConfidence] = useState(0);
   const [lowConfidence, setLowConfidence] = useState(false);
@@ -96,6 +98,11 @@ export default function ScanPage() {
   const [ingredientsText, setIngredientsText] = useState('');
   const [nutrition, setNutrition] = useState(EMPTY_NUTRITION);
   const [usePersonalized, setUsePersonalized] = useState(true);
+
+  const draftScore = useMemo(
+    () => computeDraftScore(nutrition, servingSize, productCategory),
+    [nutrition, servingSize, productCategory]
+  );
 
   useEffect(() => {
     const codeParam = searchParams.get('barcode');
@@ -154,11 +161,19 @@ export default function ScanPage() {
     }
     stopBarcodeCamera();
     setError('');
+    setPreviousScan(null);
     setStage('lookup');
 
     try {
-      const res = await apiClient.get(`/barcode/${cleaned}`);
-      const p = res.data;
+      const [barcodeRes, repeatRes] = await Promise.all([
+        apiClient.get(`/barcode/${cleaned}`),
+        user
+          ? apiClient.get(`/scans?barcode=${encodeURIComponent(cleaned)}&limit=1`).catch(() => ({ data: [] }))
+          : Promise.resolve({ data: [] }),
+      ]);
+      const p = barcodeRes.data;
+      if (repeatRes.data?.length) setPreviousScan(repeatRes.data[0]);
+      setActiveBarcode(cleaned);
       setCompressedFile(null);
       setOffImageUrl(p.product_image_url || '');
       setPreviewUrl(p.product_image_url || '');
@@ -172,6 +187,7 @@ export default function ScanPage() {
       setIngredientsText((p.ingredients || []).join(', '));
       setNutrition({
         energy_kcal: p.nutrition?.energy_kcal ?? '',
+        energy_kj: p.nutrition?.energy_kj ?? '',
         sugars_g: p.nutrition?.sugars_g ?? '',
         saturated_fat_g: p.nutrition?.saturated_fat_g ?? '',
         trans_fat_g: p.nutrition?.trans_fat_g ?? '',
@@ -218,6 +234,8 @@ export default function ScanPage() {
     setTimeout(async () => {
       if (!videoRef.current) return;
       try {
+        // Dynamic import keeps @zxing/browser out of initial bundle
+        const { startLiveBarcodeCamera } = await import('../services/barcodeScanner');
         const ctrl = await startLiveBarcodeCamera(
           videoRef.current,
           (code) => {
@@ -242,6 +260,7 @@ export default function ScanPage() {
     setError('');
     setStage('lookup');
     try {
+      const { decodeBarcodeFromFile } = await import('../services/barcodeScanner');
       const code = await decodeBarcodeFromFile(file);
       setBarcodeInput(code);
       await lookupBarcodeCode(code);
@@ -279,6 +298,7 @@ export default function ScanPage() {
       };
       return {
         energy_kcal: pick('energy_kcal'),
+        energy_kj: pick('energy_kj'),
         sugars_g: pick('sugars_g'),
         saturated_fat_g: pick('saturated_fat_g'),
         trans_fat_g: pick('trans_fat_g'),
@@ -301,6 +321,7 @@ export default function ScanPage() {
     setOcrProgress(0);
 
     try {
+      const { compressLabelImage, prepareOcrCanvases } = await import('../services/imageCompress');
       const compressed = await compressLabelImage(file);
       if (!merge || !compressedFile) setCompressedFile(compressed.compressedFile);
       if (!merge || !previewUrl) setPreviewUrl(compressed.previewUrl);
@@ -320,10 +341,15 @@ export default function ScanPage() {
         setOcrEngine('browser');
       }
 
+      // Heavy dual-polarity canvas preprocessing & Tesseract.js ONLY run on fallback
+      const [{ ocrDataUrl, ocrInvertedUrl }, { extractLabelText }] = await Promise.all([
+        prepareOcrCanvases(compressed.previewUrl),
+        import('../services/ocrWorker'),
+      ]);
       const ocr = await extractLabelText(
-        compressed.ocrDataUrl,
+        ocrDataUrl,
         (pct) => setOcrProgress(pct),
-        compressed.ocrInvertedUrl
+        ocrInvertedUrl
       );
       const parsed = parseLabelText(ocr.rawText);
       mergeExtractedIntoState(
@@ -351,6 +377,8 @@ export default function ScanPage() {
     setPreviewUrl('');
     setOffImageUrl('');
     setOffMeta({});
+    setActiveBarcode('');
+    setPreviousScan(null);
     setStage('idle');
     setOcrProgress(0);
     setOcrConfidence(0);
@@ -373,6 +401,8 @@ export default function ScanPage() {
       'May contain traces of peanuts and tree nuts.\n' +
       'Nutrition Facts per 100g: Energy 495 kcal, Sugars 28g, Saturated Fat 10.5g, Trans Fat 0.2g, Sodium 380 mg, Dietary Fibre 2.4g, Protein 6.2g';
     const parsed = parseLabelText(sampleText);
+    setActiveBarcode('');
+    setPreviousScan(null);
     setProductName('Sample Choco Cream Biscuit');
     setProductCategory('general');
     setOffImageUrl('');
@@ -385,6 +415,7 @@ export default function ScanPage() {
     setIngredientsText(parsed.ingredients.join(', '));
     setNutrition({
       energy_kcal: parsed.nutrition.energy_kcal ?? '',
+      energy_kj: parsed.nutrition.energy_kj ?? '',
       sugars_g: parsed.nutrition.sugars_g ?? '',
       saturated_fat_g: parsed.nutrition.saturated_fat_g ?? '',
       trans_fat_g: parsed.nutrition.trans_fat_g ?? '',
@@ -409,6 +440,7 @@ export default function ScanPage() {
     const payload = {
       product_name: productName.trim() || 'Packaged Food Product',
       product_category: productCategory,
+      barcode: activeBarcode || null,
       raw_text: rawText.trim(),
       ocr_confidence: ocrConfidence,
       serving_size: servingSize.trim() || '100g',
@@ -418,6 +450,7 @@ export default function ScanPage() {
       use_personalized_health: Boolean(user && usePersonalized),
       nutrition: {
         energy_kcal: toOptionalNum(nutrition.energy_kcal),
+        energy_kj: toOptionalNum(nutrition.energy_kj),
         sugars_g: toOptionalNum(nutrition.sugars_g),
         saturated_fat_g: toOptionalNum(nutrition.saturated_fat_g),
         trans_fat_g: toOptionalNum(nutrition.trans_fat_g),
@@ -455,15 +488,12 @@ export default function ScanPage() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:py-8">
       <div className="grid gap-6 lg:grid-cols-[1fr_320px] items-start">
-        {/* Main Column */}
         <div className="space-y-5 min-w-0">
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F5EF] border border-[#B7DFCE] px-3 py-1 text-[11px] font-bold text-[#0F7657]">
-                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                {user ? 'Personalized to your profile' : 'Guest Quick Scan — no login required'}
-              </span>
-            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F5EF] border border-[#B7DFCE] px-3 py-1 text-[11px] font-bold text-[#0F7657]">
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              {user ? 'Personalized to your profile' : 'Guest Quick Scan — no login required'}
+            </span>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#151B16]">
               Decode any packaged food label
             </h1>
@@ -473,10 +503,7 @@ export default function ScanPage() {
           </div>
 
           {error && (
-            <div
-              role="alert"
-              className="flex items-start gap-2.5 rounded-2xl border border-[#FECACA] bg-[#FEF2F2] p-3.5 text-sm text-[#991B1B]"
-            >
+            <div role="alert" className="flex items-start gap-2.5 rounded-2xl border border-[#FECACA] bg-[#FEF2F2] p-3.5 text-sm text-[#991B1B]">
               <AlertCircle className="h-5 w-5 shrink-0 mt-0.5 text-[#B91C1C]" aria-hidden="true" />
               <p>{error}</p>
             </div>
@@ -484,7 +511,6 @@ export default function ScanPage() {
 
           {stage === 'idle' && (
             <div className="space-y-4 animate-fade-up">
-              {/* Segmented mode control */}
               <div className="grid grid-cols-3 rounded-2xl bg-[#EEF1EB] p-1 border border-[#E2E6DE] text-xs sm:text-sm font-semibold">
                 {[
                   { id: 'barcode', label: 'Barcode', icon: Barcode },
@@ -518,9 +544,7 @@ export default function ScanPage() {
                       <Barcode className="h-5 w-5" aria-hidden="true" />
                     </div>
                     <div>
-                      <h2 className="text-base sm:text-lg font-bold text-[#151B16]">
-                        Scan or Enter Barcode
-                      </h2>
+                      <h2 className="text-base sm:text-lg font-bold text-[#151B16]">Scan or Enter Barcode</h2>
                       <p className="text-xs sm:text-sm text-[#5A655D]">
                         Fetches nutrition, NOVA processing level, Eco-Score &amp; vegan/palm-oil tags from Open Food Facts.
                       </p>
@@ -530,7 +554,6 @@ export default function ScanPage() {
                   {cameraActive && (
                     <div className="relative overflow-hidden rounded-2xl border border-[#151B16]/20 bg-[#151B16]">
                       <video ref={videoRef} className="w-full max-h-80 object-cover" muted playsInline />
-                      {/* Viewfinder guide */}
                       <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                         <div className="w-64 h-36 rounded-2xl border-2 border-[#A7F3D0]/90 shadow-[0_0_0_999px_rgba(21,27,22,0.38)]" />
                       </div>
@@ -547,11 +570,7 @@ export default function ScanPage() {
                             {torchOn ? 'Flash On' : 'Flash'}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={stopBarcodeCamera}
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#151B16]/80 px-3 py-1.5 text-xs font-semibold text-white"
-                        >
+                        <button type="button" onClick={stopBarcodeCamera} className="inline-flex items-center gap-1 rounded-xl bg-[#151B16]/80 px-3 py-1.5 text-xs font-semibold text-white">
                           <X className="h-3.5 w-3.5" aria-hidden="true" /> Stop
                         </button>
                       </div>
@@ -560,20 +579,12 @@ export default function ScanPage() {
 
                   <div className="flex flex-wrap gap-2.5">
                     {!cameraActive && (
-                      <button
-                        type="button"
-                        onClick={handleStartBarcodeCamera}
-                        className="btn-primary inline-flex items-center gap-2 px-5 text-sm"
-                      >
+                      <button type="button" onClick={handleStartBarcodeCamera} className="btn-primary inline-flex items-center gap-2 px-5 text-sm">
                         <Camera className="h-4 w-4" aria-hidden="true" />
                         Scan with Camera
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => barcodeFileRef.current?.click()}
-                      className="btn-secondary inline-flex items-center gap-2 px-4 text-sm"
-                    >
+                    <button type="button" onClick={() => barcodeFileRef.current?.click()} className="btn-secondary inline-flex items-center gap-2 px-4 text-sm">
                       <Upload className="h-4 w-4" aria-hidden="true" />
                       Upload Photo
                     </button>
@@ -590,13 +601,7 @@ export default function ScanPage() {
                     </button>
                   </div>
 
-                  <input
-                    ref={barcodeFileRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
-                    onChange={(e) => handleBarcodeImage(e.target.files?.[0])}
-                  />
+                  <input ref={barcodeFileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => handleBarcodeImage(e.target.files?.[0])} />
 
                   <form
                     onSubmit={(e) => {
@@ -614,10 +619,7 @@ export default function ScanPage() {
                       placeholder="Enter EAN / UPC digits (e.g. 8901450000123)"
                       className="input-lab flex-1 font-mono"
                     />
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#151B16] px-5 text-sm font-semibold text-white hover:bg-[#2A332C] min-h-[42px]"
-                    >
+                    <button type="submit" className="inline-flex items-center gap-1.5 rounded-xl bg-[#151B16] px-5 text-sm font-semibold text-white hover:bg-[#2A332C] min-h-[42px]">
                       <Search className="h-4 w-4" aria-hidden="true" />
                       Lookup
                     </button>
@@ -632,12 +634,8 @@ export default function ScanPage() {
                       <Search className="h-5 w-5" aria-hidden="true" />
                     </div>
                     <div>
-                      <h2 className="text-base sm:text-lg font-bold text-[#151B16]">
-                        Search Product by Name
-                      </h2>
-                      <p className="text-xs sm:text-sm text-[#5A655D]">
-                        Check nutrition and allergens before you buy — no physical barcode needed.
-                      </p>
+                      <h2 className="text-base sm:text-lg font-bold text-[#151B16]">Search Product by Name</h2>
+                      <p className="text-xs sm:text-sm text-[#5A655D]">Check nutrition and allergens before you buy — no barcode needed.</p>
                     </div>
                   </div>
 
@@ -672,11 +670,7 @@ export default function ScanPage() {
                             className="w-full flex items-center gap-3 rounded-xl border border-[#E2E6DE] bg-[#F6F7F4]/60 p-3 text-left hover:border-[#0F7657] hover:bg-white transition"
                           >
                             {item.image_url ? (
-                              <img
-                                src={item.image_url}
-                                alt=""
-                                className="h-12 w-12 shrink-0 rounded-lg object-cover bg-white border border-[#E2E6DE]"
-                              />
+                              <img src={item.image_url} alt="" className="h-12 w-12 shrink-0 rounded-lg object-cover bg-white border border-[#E2E6DE]" />
                             ) : (
                               <div className="h-12 w-12 shrink-0 rounded-lg bg-[#EEF1EB] flex items-center justify-center text-[#5A655D]">
                                 <Barcode className="h-5 w-5" aria-hidden="true" />
@@ -684,16 +678,10 @@ export default function ScanPage() {
                             )}
                             <div className="min-w-0 flex-1">
                               <p className="text-sm font-bold text-[#151B16] truncate">{item.product_name}</p>
-                              <p className="text-[11px] text-[#5A655D] font-mono">
-                                {item.quantity || item.barcode}
-                              </p>
+                              <p className="text-[11px] text-[#5A655D] font-mono">{item.quantity || item.barcode}</p>
                             </div>
                             {item.nutriscore_grade && (
-                              <span
-                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-extrabold ${
-                                  GRADE_PILL[item.nutriscore_grade] || GRADE_PILL['N/A']
-                                }`}
-                              >
+                              <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-extrabold ${GRADE_PILL[item.nutriscore_grade] || GRADE_PILL['N/A']}`}>
                                 {item.nutriscore_grade}
                               </span>
                             )}
@@ -713,24 +701,16 @@ export default function ScanPage() {
                   <div>
                     <h2 className="text-lg font-bold text-[#151B16]">Upload or Capture Label Photo</h2>
                     <p className="mt-1 text-xs sm:text-sm text-[#5A655D] max-w-md mx-auto">
-                      Uses Groq Vision AI with automatic offline browser OCR fallback. You can add a second photo (e.g. nutrition table) on the review screen.
+                      Uses fast Groq Vision AI with lazy offline browser OCR fallback. Add a 2nd photo on the review screen to merge nutrition + ingredients.
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => cameraInputRef.current?.click()}
-                      className="btn-primary inline-flex items-center gap-2 px-5 text-sm"
-                    >
+                    <button type="button" onClick={() => cameraInputRef.current?.click()} className="btn-primary inline-flex items-center gap-2 px-5 text-sm">
                       <Camera className="h-4 w-4" aria-hidden="true" />
                       Take Photo
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="btn-secondary inline-flex items-center gap-2 px-4 text-sm"
-                    >
+                    <button type="button" onClick={() => fileInputRef.current?.click()} className="btn-secondary inline-flex items-center gap-2 px-4 text-sm">
                       <Upload className="h-4 w-4" aria-hidden="true" />
                       Choose Image
                     </button>
@@ -744,21 +724,8 @@ export default function ScanPage() {
                     </button>
                   </div>
 
-                  <input
-                    ref={cameraInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    capture="environment"
-                    className="hidden"
-                    onChange={(e) => processFile(e.target.files?.[0])}
-                  />
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
-                    onChange={(e) => processFile(e.target.files?.[0])}
-                  />
+                  <input ref={cameraInputRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden" onChange={(e) => processFile(e.target.files?.[0])} />
+                  <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => processFile(e.target.files?.[0])} />
                 </section>
               )}
             </div>
@@ -791,39 +758,52 @@ export default function ScanPage() {
 
           {(stage === 'review' || stage === 'submitting') && (
             <form onSubmit={handleSubmit} className="lab-card p-5 sm:p-6 space-y-5 animate-fade-up">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-bold text-[#151B16]">Review Product Data</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-bold text-[#151B16]">Review Product Data</h2>
+                    <span
+                      title="Live draft preview of Nutri-Score 2023"
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold font-mono ${
+                        GRADE_PILL[draftScore.grade] || GRADE_PILL['N/A']
+                      }`}
+                    >
+                      Draft: {draftScore.grade}{draftScore.score != null ? ` · ${draftScore.score}` : ''}
+                    </span>
+                  </div>
                   <p className="text-xs text-[#5A655D]">
                     Source: <strong className="text-[#151B16]">{dataSourceLabel}</strong> — edit anything before analyzing.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => extraPhotoRef.current?.click()}
-                    className="btn-secondary inline-flex items-center gap-1.5 px-3 text-xs min-h-[36px]"
-                  >
+                  <button type="button" onClick={() => extraPhotoRef.current?.click()} className="btn-secondary inline-flex items-center gap-1.5 px-3 text-xs min-h-[36px]">
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     Add 2nd Photo
                   </button>
-                  <input
-                    ref={extraPhotoRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
-                    onChange={(e) => processFile(e.target.files?.[0], { merge: true })}
-                  />
-                  <button
-                    type="button"
-                    onClick={resetScan}
-                    className="btn-secondary inline-flex items-center gap-1.5 px-3 text-xs min-h-[36px]"
-                  >
+                  <input ref={extraPhotoRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => processFile(e.target.files?.[0], { merge: true })} />
+                  <button type="button" onClick={resetScan} className="btn-secondary inline-flex items-center gap-1.5 px-3 text-xs min-h-[36px]">
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     Reset
                   </button>
                 </div>
               </div>
+
+              {/* Repeat-Scan Instant Banner */}
+              {previousScan && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#B7DFCE] bg-[#E8F5EF] p-3.5 text-xs text-[#0F7657]">
+                  <p className="flex items-center gap-2 font-semibold">
+                    <History className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    You scanned this earlier on {new Date(previousScan.created_at).toLocaleDateString()} — Grade {previousScan.score_grade}
+                    {previousScan.verdict ? ` · ${previousScan.verdict}` : ''}
+                  </p>
+                  <Link
+                    to={`/results/${previousScan.id}`}
+                    className="rounded-full bg-[#0F7657] px-3 py-1 font-bold text-white hover:bg-[#0B5C44]"
+                  >
+                    Open Previous
+                  </Link>
+                </div>
+              )}
 
               {lowConfidence && (
                 <div role="alert" className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] p-3.5 text-sm text-[#92400E]">
@@ -858,69 +838,29 @@ export default function ScanPage() {
               )}
 
               {previewUrl && (
-                <img
-                  src={previewUrl}
-                  alt="Product label or package preview"
-                  className="max-h-52 w-full rounded-2xl border border-[#E2E6DE] object-contain bg-[#F6F7F4]"
-                />
+                <img src={previewUrl} alt="Product label or package preview" className="max-h-52 w-full rounded-2xl border border-[#E2E6DE] object-contain bg-[#F6F7F4]" />
               )}
 
               <div className="grid gap-4 sm:grid-cols-3">
-                <div className="sm:col-span-1">
-                  <label htmlFor="product-name" className="block text-xs font-bold text-[#151B16] mb-1">
-                    Product Name
-                  </label>
-                  <input
-                    id="product-name"
-                    type="text"
-                    value={productName}
-                    onChange={(e) => setProductName(e.target.value)}
-                    placeholder="e.g. Rolled Oats"
-                    className="input-lab"
-                  />
+                <div>
+                  <label htmlFor="product-name" className="block text-xs font-bold text-[#151B16] mb-1">Product Name</label>
+                  <input id="product-name" type="text" value={productName} onChange={(e) => setProductName(e.target.value)} placeholder="e.g. Rolled Oats" className="input-lab" />
                 </div>
                 <div>
-                  <label htmlFor="product-category" className="block text-xs font-bold text-[#151B16] mb-1">
-                    Category
-                  </label>
-                  <select
-                    id="product-category"
-                    value={productCategory}
-                    onChange={(e) => setProductCategory(e.target.value)}
-                    className="input-lab"
-                  >
-                    {PRODUCT_CATEGORIES.map((c) => (
-                      <option key={c.value} value={c.value}>{c.label}</option>
-                    ))}
+                  <label htmlFor="product-category" className="block text-xs font-bold text-[#151B16] mb-1">Category</label>
+                  <select id="product-category" value={productCategory} onChange={(e) => setProductCategory(e.target.value)} className="input-lab">
+                    {PRODUCT_CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="serving-size" className="block text-xs font-bold text-[#151B16] mb-1">
-                    Serving Size
-                  </label>
-                  <input
-                    id="serving-size"
-                    type="text"
-                    value={servingSize}
-                    onChange={(e) => setServingSize(e.target.value)}
-                    placeholder="30g or 100g"
-                    className="input-lab font-mono"
-                  />
+                  <label htmlFor="serving-size" className="block text-xs font-bold text-[#151B16] mb-1">Serving Size</label>
+                  <input id="serving-size" type="text" value={servingSize} onChange={(e) => setServingSize(e.target.value)} placeholder="30g or 100g" className="input-lab font-mono" />
                 </div>
               </div>
 
               <div>
-                <label htmlFor="ingredients-input" className="block text-xs font-bold text-[#151B16] mb-1">
-                  Ingredients (comma-separated)
-                </label>
-                <textarea
-                  id="ingredients-input"
-                  rows={3}
-                  value={ingredientsText}
-                  onChange={(e) => setIngredientsText(e.target.value)}
-                  placeholder="Wheat flour, Sugar, Palm oil, Whey..."
-                  className="input-lab"
-                />
+                <label htmlFor="ingredients-input" className="block text-xs font-bold text-[#151B16] mb-1">Ingredients (comma-separated)</label>
+                <textarea id="ingredients-input" rows={3} value={ingredientsText} onChange={(e) => setIngredientsText(e.target.value)} placeholder="Wheat flour, Sugar, Palm oil, Whey..." className="input-lab" />
               </div>
 
               <div className="space-y-2.5">
@@ -936,9 +876,10 @@ export default function ScanPage() {
                     <option value="per_serving">Per Serving</option>
                   </select>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {[
                     ['energy_kcal', 'Energy (kcal)'],
+                    ['energy_kj', 'Energy (kJ)'],
                     ['sugars_g', 'Sugars (g)'],
                     ['saturated_fat_g', 'Sat. Fat (g)'],
                     ['trans_fat_g', 'Trans Fat (g)'],
@@ -948,9 +889,7 @@ export default function ScanPage() {
                     ['protein_g', 'Protein (g)'],
                   ].map(([key, label]) => (
                     <div key={key}>
-                      <label htmlFor={`nut-${key}`} className="block text-[11px] font-semibold text-[#5A655D] mb-1">
-                        {label}
-                      </label>
+                      <label htmlFor={`nut-${key}`} className="block text-[11px] font-semibold text-[#5A655D] mb-1">{label}</label>
                       <input
                         id={`nut-${key}`}
                         type="number"
@@ -966,33 +905,22 @@ export default function ScanPage() {
               </div>
 
               <details className="text-xs text-[#5A655D]">
-                <summary className="cursor-pointer font-semibold text-[#151B16]">
-                  View / edit raw label text
-                </summary>
-                <textarea
-                  rows={4}
-                  value={rawText}
-                  onChange={(e) => setRawText(e.target.value)}
-                  className="input-lab mt-2 font-mono text-xs"
-                />
+                <summary className="cursor-pointer font-semibold text-[#151B16]">View / edit raw label text</summary>
+                <textarea rows={4} value={rawText} onChange={(e) => setRawText(e.target.value)} className="input-lab mt-2 font-mono text-xs" />
               </details>
 
               {user && (
                 <label
                   htmlFor="toggle-personalized-health"
                   className={`flex items-center justify-between gap-4 rounded-2xl border p-4 cursor-pointer transition ${
-                    usePersonalized
-                      ? 'border-[#B7DFCE] bg-[#E8F5EF]/70'
-                      : 'border-[#E2E6DE] bg-[#F6F7F4]'
+                    usePersonalized ? 'border-[#B7DFCE] bg-[#E8F5EF]/70' : 'border-[#E2E6DE] bg-[#F6F7F4]'
                   }`}
                 >
                   <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#151B16]">
-                      Use personalized medical conditions
-                    </p>
+                    <p className="text-sm font-bold text-[#151B16]">Use personalized medical conditions</p>
                     <p className="mt-0.5 text-xs text-[#5A655D]">
                       {usePersonalized
-                        ? 'On — report checks your saved medical conditions, dietary preferences, custom avoid list & family profiles.'
+                        ? 'On — checks your medical conditions, medications, dietary prefs, custom avoid list & family profiles.'
                         : 'Off — generates a general nutrition report without your personal medical conditions.'}
                     </p>
                   </div>
@@ -1011,61 +939,48 @@ export default function ScanPage() {
               )}
 
               <button type="submit" disabled={stage === 'submitting'} className="btn-primary w-full text-sm">
-                {stage === 'submitting'
-                  ? 'Scoring & Analyzing...'
-                  : user
-                    ? 'Analyze Label & Save'
-                    : 'Run Quick Guest Analysis'}
+                {stage === 'submitting' ? 'Scoring & Analyzing...' : user ? 'Analyze Label & Save' : 'Run Quick Guest Analysis'}
               </button>
             </form>
           )}
         </div>
 
-        {/* Right Rail (Desktop context + shortcuts) */}
+        {/* Right Rail */}
         <aside className="space-y-4">
           {user ? (
             <section className="lab-card p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-[#5A655D]">
-                  Active Guardrails
-                </h2>
-                <Link to="/profile" className="text-xs font-semibold text-[#0F7657] hover:underline">
-                  Edit
-                </Link>
+                <h2 className="text-xs font-bold uppercase tracking-wider text-[#5A655D]">Active Guardrails</h2>
+                <Link to="/profile" className="text-xs font-semibold text-[#0F7657] hover:underline">Edit</Link>
               </div>
-              <p className="text-sm font-bold text-[#151B16]">
-                {user.fitness_goal?.replace(/_/g, ' ')}
-              </p>
+              <p className="text-sm font-bold text-[#151B16] capitalize">{user.fitness_goal?.replace(/_/g, ' ')}</p>
               <div className="flex flex-wrap gap-1.5">
-                {(user.medical_conditions || []).map((c) => (
-                  <span key={c} className="rounded-full bg-[#FEF2F2] border border-[#FECACA] px-2.5 py-0.5 text-[11px] font-semibold text-[#991B1B]">
-                    {c}
-                  </span>
+                {(user.medical_conditions || []).slice(0, 6).map((c) => (
+                  <span key={c} className="rounded-full bg-[#FEF2F2] border border-[#FECACA] px-2.5 py-0.5 text-[11px] font-semibold text-[#991B1B]">{c}</span>
                 ))}
+                {(user.medical_conditions?.length || 0) > 6 && (
+                  <span className="rounded-full bg-[#EEF1EB] px-2.5 py-0.5 text-[11px] font-semibold text-[#5A655D]">
+                    +{user.medical_conditions.length - 6} more
+                  </span>
+                )}
                 {(user.dietary_preferences || []).map((d) => (
                   <span key={d} className="rounded-full bg-[#E8F5EF] border border-[#B7DFCE] px-2.5 py-0.5 text-[11px] font-semibold text-[#0F7657] capitalize">
                     {d.replace(/_/g, ' ')}
                   </span>
                 ))}
                 {(user.custom_avoid_ingredients || []).map((a) => (
-                  <span key={a} className="rounded-full bg-[#FFFBEB] border border-[#FDE68A] px-2.5 py-0.5 text-[11px] font-semibold text-[#92400E]">
-                    No {a}
-                  </span>
+                  <span key={a} className="rounded-full bg-[#FFFBEB] border border-[#FDE68A] px-2.5 py-0.5 text-[11px] font-semibold text-[#92400E]">No {a}</span>
                 ))}
-                {!user.medical_conditions?.length &&
-                  !user.dietary_preferences?.length &&
-                  !user.custom_avoid_ingredients?.length && (
-                    <p className="text-xs text-[#5A655D]">
-                      Add conditions, vegan/jain prefs, or custom avoid terms in your profile for tailored verdicts.
-                    </p>
-                  )}
+                {!user.medical_conditions?.length && !user.dietary_preferences?.length && !user.custom_avoid_ingredients?.length && (
+                  <p className="text-xs text-[#5A655D]">Add conditions, medications, or dietary prefs in your profile for deeper verdicts.</p>
+                )}
               </div>
             </section>
           ) : (
             <section className="lab-card p-5 space-y-3">
               <h2 className="text-sm font-bold text-[#151B16]">Want personalized verdicts?</h2>
               <p className="text-xs text-[#5A655D] leading-relaxed">
-                Sign in to save scan history, track daily calories &amp; macros, add family profiles, and flag conditions like PCOD, Diabetes, or Hypertension.
+                Sign in to save history, log daily macros, add family profiles, and check 39 medical conditions &amp; allergies.
               </p>
               <Link to="/auth" className="btn-secondary w-full inline-flex items-center justify-center gap-1.5 text-xs min-h-[40px]">
                 Create Free Account <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1080,9 +995,7 @@ export default function ScanPage() {
                   <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                   Recent Scans
                 </h2>
-                <Link to="/history" className="text-xs font-semibold text-[#0F7657] hover:underline">
-                  View all
-                </Link>
+                <Link to="/history" className="text-xs font-semibold text-[#0F7657] hover:underline">View all</Link>
               </div>
               <ul className="space-y-2">
                 {recentScans.map((s) => (
@@ -1091,11 +1004,7 @@ export default function ScanPage() {
                       to={`/results/${s.id}`}
                       className="flex items-center gap-2.5 rounded-xl border border-[#E2E6DE] bg-[#F6F7F4]/60 px-3 py-2 hover:bg-white hover:border-[#0F7657] transition"
                     >
-                      <span
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-extrabold ${
-                          GRADE_PILL[s.score_grade] || GRADE_PILL['N/A']
-                        }`}
-                      >
+                      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-extrabold ${GRADE_PILL[s.score_grade] || GRADE_PILL['N/A']}`}>
                         {s.score_grade}
                       </span>
                       <div className="min-w-0 flex-1">
@@ -1115,9 +1024,9 @@ export default function ScanPage() {
           <section className="lab-card-soft p-4 space-y-2 text-xs text-[#4A554D]">
             <p className="font-bold text-[#151B16]">Best scan tips</p>
             <ul className="space-y-1.5 leading-relaxed">
-              <li>• Prefer <strong>Barcode</strong> or <strong>Search</strong> for instant Nutri-Score + NOVA data.</li>
-              <li>• For glossy wrappers, take one photo of ingredients and click <strong>Add 2nd Photo</strong> for nutrition.</li>
-              <li>• Select <strong>Beverage</strong> category for drinks so sugar thresholds apply accurately.</li>
+              <li>• Use <strong>Barcode</strong> or <strong>Search</strong> for instant Nutri-Score + NOVA data.</li>
+              <li>• For glossy wrappers, click <strong>Add 2nd Photo</strong> to merge nutrition &amp; ingredients.</li>
+              <li>• Live draft score updates instantly as you edit nutrition values.</li>
             </ul>
           </section>
         </aside>
