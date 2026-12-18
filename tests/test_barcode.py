@@ -47,10 +47,32 @@ def test_stub_open_food_facts_product_flags_missing_data() -> None:
     assert normalized["has_nutrition"] is False
 
 
-def test_barcode_endpoint_validates_format_and_auth(client: TestClient) -> None:
-    # Requires auth
-    assert client.get("/api/barcode/3017620422003").status_code == 401
+def test_barcode_endpoint_validates_format_for_guest_and_auth(client: TestClient) -> None:
+    # Guest quick scan validation works without login
+    bad_guest = client.get("/api/barcode/not-a-barcode")
+    assert bad_guest.status_code == 400
 
     client.post("/api/auth/register", json={"email": "barcode@example.com", "password": "password123"})
     bad = client.get("/api/barcode/not-a-barcode")
     assert bad.status_code == 400
+
+
+def test_normalize_extracts_rich_off_metadata() -> None:
+    payload = {
+        "status": 1,
+        "product": {
+            "product_name": "Orange Soda",
+            "categories_tags": ["en:beverages", "en:carbonated-drinks"],
+            "nova_group": 4,
+            "nutriscore_grade": "e",
+            "ecoscore_grade": "c",
+            "ingredients_analysis_tags": ["en:vegan", "en:palm-oil-free"],
+            "additives_tags": ["en:e211"],
+            "nutriments": {"energy-kcal_100g": 42, "sugars_100g": 10.6},
+        },
+    }
+    res = normalize_open_food_facts_product("12345678", payload)
+    assert res["product_category"] == "beverage"
+    assert res["off_meta"]["nova_group"] == 4
+    assert res["off_meta"]["ecoscore_grade"] == "C"
+    assert "E211" in res["off_meta"]["additives"]
