@@ -7,11 +7,17 @@ import ResultsPage from './pages/ResultsPage';
 import HistoryPage from './pages/HistoryPage';
 import ComparePage from './pages/ComparePage';
 import ProfilePage from './pages/ProfilePage';
+import DailyLogPage from './pages/DailyLogPage';
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
   if (loading) {
-    return <div className="p-10 text-center text-sm text-slate-500">Checking session...</div>;
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-10 space-y-4">
+        <div className="skeleton h-8 w-56" />
+        <div className="skeleton h-48 w-full" />
+      </div>
+    );
   }
   if (!user) {
     return <Navigate to="/auth" replace />;
@@ -22,24 +28,19 @@ function ProtectedRoute({ children }) {
 export default function App() {
   return (
     <AuthProvider>
-      <div className="min-h-screen flex flex-col bg-slate-50">
+      <div className="min-h-[100dvh] flex flex-col bg-[#F6F7F4] text-[#151B16]">
         <Navbar />
-        <main className="flex-1">
+        <main className="flex-1 safe-pb">
           <Routes>
             <Route path="/auth" element={<AuthPage />} />
+            {/* Guest Quick Scan is allowed on / and /results/guest-preview */}
+            <Route path="/" element={<ScanPage />} />
+            <Route path="/results/:id" element={<ResultsPage />} />
             <Route
-              path="/"
+              path="/log"
               element={
                 <ProtectedRoute>
-                  <ScanPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/results/:id"
-              element={
-                <ProtectedRoute>
-                  <ResultsPage />
+                  <DailyLogPage />
                 </ProtectedRoute>
               }
             />
