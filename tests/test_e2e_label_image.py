@@ -39,7 +39,7 @@ def test_e2e_real_label_image_happy_path(client: TestClient) -> None:
         "product_name": "Crunchy Oat Bar",
         "raw_text": (
             "Serving Size: 100g\n"
-            "Ingredients: Whole Grain Oats, Sugar, Almonds, Soy Lecithin (E322), Citric Acid (E330), Salt, Natural Honey Flavor\n"
+            "Ingredients: Whole Grain Oats, Sugar, Almonds, Soy Lecithin (E322), Citric Acid (E330), Salt, Yuzu Blossom Extract\n"
             "Energy: 420 kcal, Sugars: 18g, Saturated Fat: 3.5g, Trans Fat: 0g, Sodium: 180 mg, Dietary Fibre: 6.5g, Protein: 9.0g"
         ),
         "ocr_confidence": 89.5,
@@ -51,7 +51,7 @@ def test_e2e_real_label_image_happy_path(client: TestClient) -> None:
             "Soy Lecithin (E322)",
             "Citric Acid (E330)",
             "Salt",
-            "Natural Honey Flavor",
+            "Yuzu Blossom Extract",
         ],
         "nutrition": {
             "energy_kcal": 420,
@@ -81,19 +81,19 @@ def test_e2e_real_label_image_happy_path(client: TestClient) -> None:
     allergens = {a["allergen"] for a in scan["allergens"]}
     assert {"Tree Nuts", "Soy", "Gluten / Wheat"}.issubset(allergens)
 
-    # Known ingredients resolved from seed; 'Natural Honey Flavor' flagged for client AI
-    assert "Natural Honey Flavor" in scan["unknown_ingredients"]
+    # Known ingredients resolved from seed; 'Yuzu Blossom Extract' flagged for client AI
+    assert "Yuzu Blossom Extract" in scan["unknown_ingredients"]
 
-    # 3. Client AI caches explanation for 'Natural Honey Flavor'
+    # 3. Client AI caches explanation for 'Yuzu Blossom Extract'
     cache_resp = client.post(
         "/api/ingredients/cache",
         json=[
             {
-                "raw_name": "Natural Honey Flavor",
-                "display_name": "Natural Honey Flavoring",
+                "raw_name": "Yuzu Blossom Extract",
+                "display_name": "Yuzu Blossom Extract",
                 "category": "flavouring",
-                "explanation": "Aromatic flavoring extracted from honey or natural sources.",
-                "health_concerns": "Avoid for infants under 1 year if raw honey-derived.",
+                "explanation": "Aromatic citrus blossom extract used for fragrance and flavor.",
+                "health_concerns": "Check citrus sensitivity if allergic.",
                 "source": "client_ai",
             }
         ],
