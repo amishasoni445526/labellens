@@ -15,6 +15,8 @@ import {
   ArrowRightLeft,
   Share2,
   BadgeCheck,
+  Minimize2,
+  Maximize2,
 } from 'lucide-react';
 import { apiClient, extractApiError } from '../api/client';
 import { useAuth } from '../api/AuthContext';
@@ -26,6 +28,7 @@ import IngredientCard from '../components/IngredientCard';
 import CustomHealthReportCard from '../components/CustomHealthReportCard';
 import PortionCalculatorCard from '../components/PortionCalculatorCard';
 import ShoppingLinks from '../components/ShoppingLinks';
+import SimpleReportSummary from '../components/SimpleReportSummary';
 
 const STARTER_QUESTIONS = [
   'Is this a good post-workout snack?',
@@ -68,6 +71,25 @@ export default function ResultsPage() {
   const [loading, setLoading] = useState(!initialScan && !isGuest);
   const [error, setError] = useState('');
   const [shareMsg, setShareMsg] = useState('');
+  const [simpleView, setSimpleView] = useState(() => {
+    try {
+      return localStorage.getItem('labellens_simple_view') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  function toggleSimpleView() {
+    setSimpleView((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('labellens_simple_view', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }
 
   const [aiStatus, setAiStatus] = useState('idle');
   const [aiProgress, setAiProgress] = useState('');
@@ -432,6 +454,24 @@ export default function ResultsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={toggleSimpleView}
+            aria-pressed={simpleView}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold min-h-[38px] transition ${
+              simpleView
+                ? 'border-[#0F7657] bg-[#0F7657] text-white'
+                : 'border-[#B7DFCE] bg-[#E8F5EF] text-[#0F7657] hover:bg-[#D5EDE2]'
+            }`}
+          >
+            {simpleView ? (
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {simpleView ? 'Full Details' : 'Simple View'}
+          </button>
+
+          <button
+            type="button"
             onClick={handleShareSummary}
             className="btn-secondary inline-flex items-center gap-1.5 px-3 text-xs min-h-[38px]"
           >
@@ -492,7 +532,11 @@ export default function ResultsPage() {
         </div>
       )}
 
-      <ScoreBadge grade={scan.score_grade} score={scan.score_numeric} breakdown={scan.score_breakdown} offMeta={scan.off_meta} />
+      {simpleView ? (
+        <SimpleReportSummary scan={scan} onExpandFull={toggleSimpleView} />
+      ) : (
+        <>
+          <ScoreBadge grade={scan.score_grade} score={scan.score_numeric} breakdown={scan.score_breakdown} offMeta={scan.off_meta} />
 
       <CustomHealthReportCard
         report={scan.health_report}
@@ -699,6 +743,8 @@ export default function ResultsPage() {
         <summary className="cursor-pointer font-bold text-[#151B16]">Raw extracted label text</summary>
         <pre className="mt-2 whitespace-pre-wrap font-mono text-xs text-[#313A33]">{scan.raw_text}</pre>
       </details>
+        </>
+      )}
 
       {/* Full Edit Modal (Product + Ingredients + Nutrition Numbers) */}
       {editOpen && (

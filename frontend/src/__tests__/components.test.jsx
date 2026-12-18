@@ -7,6 +7,7 @@ import CustomHealthReportCard from '../components/CustomHealthReportCard';
 import IngredientCard from '../components/IngredientCard';
 import PortionCalculatorCard from '../components/PortionCalculatorCard';
 import MedicalConditionPicker from '../components/MedicalConditionPicker';
+import SimpleReportSummary from '../components/SimpleReportSummary';
 import { computeDraftScore, computeLiveBmi } from '../utils/dateAndScore';
 
 describe('UI Components', () => {
@@ -161,5 +162,44 @@ describe('UI Components', () => {
     expect(computeLiveBmi(70, 175)).toBe(22.9);
     expect(computeDraftScore({}, '100g', 'general').grade).toBe('N/A');
     expect(computeDraftScore({ energy_kcal: 370, sugars_g: 1, protein_g: 13, fibre_g: 10 }, '100g', 'general').grade).toBe('A');
+  });
+
+  it('renders SimpleReportSummary compact card and expands to full details', () => {
+    let expanded = false;
+    render(
+      <SimpleReportSummary
+        onExpandFull={() => { expanded = true; }}
+        scan={{
+          product_name: 'Cream Biscuit',
+          score_grade: 'E',
+          score_numeric: 22,
+          allergens: [{ allergen: 'Milk', severity: 'contains' }],
+          off_meta: { nova_group: 4 },
+          score_breakdown: {
+            per_100g: { energy_kj: 2092, sugars_g: 28, protein_g: 6, salt_g: 0.5 },
+          },
+          health_report: {
+            verdict: 'Avoid',
+            headline: 'Avoid Cream Biscuit.',
+            safe_serving_grams: 0,
+            portion_equivalent: '0g — skip this product',
+            can_compensate: false,
+            compensation_tips: ['Cannot compensate for this allergen.'],
+            condition_impacts: ['High sugar spikes insulin.'],
+            recommended_swaps: [
+              {
+                name: 'Roasted Makhana',
+                reason: 'Lighter crunchy snack.',
+                links: { amazon: 'https://www.amazon.in/s?k=makhana' },
+              },
+            ],
+          },
+        }}
+      />
+    );
+    expect(screen.getByText('22/100')).toBeInTheDocument();
+    expect(screen.getByText('Roasted Makhana')).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/See Full Breakdown/i));
+    expect(expanded).toBe(true);
   });
 });
