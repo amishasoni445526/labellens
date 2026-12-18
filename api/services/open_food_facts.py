@@ -11,6 +11,27 @@ OPEN_FOOD_FACTS_V2_SEARCH_URL = "https://world.openfoodfacts.org/api/v2/search"
 BARCODE_PATTERN = re.compile(r"^\d{8,14}$")
 USER_AGENT = "LabelLens/2.0 (https://github.com/amishasoni445526/labellens)"
 
+_shared_client: httpx.AsyncClient | None = None
+
+
+def _get_client(timeout: float = 10.0) -> httpx.AsyncClient:
+    """Reuse a single pooled httpx.AsyncClient across requests to avoid repeat DNS/TLS handshakes."""
+    global _shared_client
+    if _shared_client is None or _shared_client.is_closed:
+        _shared_client = httpx.AsyncClient(
+            timeout=timeout,
+            headers={"User-Agent": USER_AGENT},
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _shared_client
+
+
+async def close_off_client() -> None:
+    global _shared_client
+    if _shared_client is not None and not _shared_client.is_closed:
+        await _shared_client.aclose()
+        _shared_client = None
+
 
 def _split_ingredients(text: str) -> list[str]:
     if not text:
@@ -227,11 +248,10 @@ async def lookup_barcode(code: str) -> dict[str, Any]:
         )
 
     url = OPEN_FOOD_FACTS_URL.format(code=cleaned)
-    headers = {"User-Agent": USER_AGENT}
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(url, headers=headers)
+        client = _get_client(timeout=10.0)
+        resp = await client.get(url)
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -268,10 +288,9 @@ async def search_products_by_name(query: str, limit: int = 10) -> list[dict[str,
         "page_size": max(1, min(limit, 20)),
         "fields": "code,product_name,product_name_en,brands,image_front_small_url,nutriscore_grade,nova_group,quantity",
     }
-    headers = {"User-Agent": USER_AGENT}
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(OPEN_FOOD_FACTS_SEARCH_URL, params=params, headers=headers)
+        client = _get_client(timeout=10.0)
+        resp = await client.get(OPEN_FOOD_FACTS_SEARCH_URL, params=params)
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -317,38 +336,36 @@ async def find_better_alternatives(
     limit: int = 4,
 ) -> list[dict[str, Any]]:
     """Query Open Food Facts for higher-scoring (Nutri-Score A/B) alternatives in the same category."""
-    headers = {"User-Agent": USER_AGENT}
     tag = ""
     if categories_tags:
-        # Prefer a mid/specific category tag (usually near the end, skip generic 'en:foods')
         filtered = [t for t in categories_tags if t.startswith("en:") and t not in ("en:foods", "en:beverages", "en:plant-based-foods")]
         if filtered:
             tag = filtered[-1]
 
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            if tag:
-                params = {
-                    "categories_tags_en": tag.replace("en:", ""),
-                    "nutrition_grades_tags": "a,b",
-                    "sort_by": "popularity_key",
-                    "page_size": 16,
-                    "fields": "code,product_name,product_name_en,brands,image_front_small_url,nutriscore_grade,nova_group,nutriments,allergens_tags,ingredients_analysis_tags",
-                }
-                resp = await client.get(OPEN_FOOD_FACTS_V2_SEARCH_URL, params=params, headers=headers)
-            elif product_name.strip():
-                keyword = " ".join(product_name.strip().split()[:2])
-                params = {
-                    "search_terms": keyword,
-                    "search_simple": 1,
-                    "action": "process",
-                    "json": 1,
-                    "page_size": 16,
-                    "fields": "code,product_name,product_name_en,brands,image_front_small_url,nutriscore_grade,nova_group,nutriments,allergens_tags,ingredients_analysis_tags",
-                }
-                resp = await client.get(OPEN_FOOD_FACTS_SEARCH_URL, params=params, headers=headers)
-            else:
-                return []
+        client = _get_client(timeout=8.0)
+        if tag:
+            params = {
+                "categories_tags_en": tag.replace("en:", ""),
+                "nutrition_grades_tags": "a,b",
+                "sort_by": "popularity_key",
+                "page_size": 16,
+                "fields": "code,product_name,product_name_en,brands,image_front_small_url,nutriscore_grade,nova_group,nutriments,allergens_tags,ingredients_analysis_tags",
+            }
+            resp = await client.get(OPEN_FOOD_FACTS_V2_SEARCH_URL, params=params)
+        elif product_name.strip():
+            keyword = " ".join(product_name.strip().split()[:2])
+            params = {
+                "search_terms": keyword,
+                "search_simple": 1,
+                "action": "process",
+                "json": 1,
+                "page_size": 16,
+                "fields": "code,product_name,product_name_en,brands,image_front_small_url,nutriscore_grade,nova_group,nutriments,allergens_tags,ingredients_analysis_tags",
+            }
+            resp = await client.get(OPEN_FOOD_FACTS_SEARCH_URL, params=params)
+        else:
+            return []
     except httpx.HTTPError:
         return []
 

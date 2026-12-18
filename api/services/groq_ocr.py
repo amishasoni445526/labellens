@@ -7,7 +7,7 @@ import logging
 from typing import Any
 from fastapi import HTTPException, status
 from groq import Groq
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from api.config import get_settings
 
@@ -55,6 +55,11 @@ def extract_label_with_groq(image_bytes: bytes) -> dict[str, Any]:
     try:
         with Image.open(BytesIO(image_bytes)) as img:
             fmt = (img.format or "").upper()
+            transposed = ImageOps.exif_transpose(img)
+            if transposed is not img and fmt in ALLOWED_IMAGE_MIME:
+                out_buf = BytesIO()
+                transposed.convert("RGB").save(out_buf, format="JPEG", quality=88) if fmt == "JPEG" else transposed.save(out_buf, format=fmt)
+                image_bytes = out_buf.getvalue()
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid image file.") from exc
 
@@ -93,7 +98,7 @@ def extract_label_with_groq(image_bytes: bytes) -> dict[str, Any]:
     )
 
     try:
-        client = Groq(api_key=settings.groq_api_key)
+        client = Groq(api_key=settings.groq_api_key, timeout=18.0)
         completion = client.chat.completions.create(
             model=GROQ_VISION_MODEL,
             temperature=0.0,
@@ -166,7 +171,7 @@ def explain_ingredients_with_groq(unknown_names: list[str]) -> list[dict[str, st
     )
 
     try:
-        client = Groq(api_key=settings.groq_api_key)
+        client = Groq(api_key=settings.groq_api_key, timeout=12.0)
         completion = client.chat.completions.create(
             model=GROQ_TEXT_MODEL,
             temperature=0.1,

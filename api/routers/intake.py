@@ -1,6 +1,6 @@
-"""Daily intake & macro log endpoints tied to the user's personalized daily budget."""
+"""Daily intake & macro log endpoints + 7-day Weekly Nutrition Digest."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -8,7 +8,12 @@ from sqlalchemy.orm import Session
 from api.auth import get_current_user
 from api.database import get_db
 from api.models import IntakeLogEntry, Scan, User
-from api.schemas import DailyLogResponseOut, IntakeLogCreatePayload, IntakeLogOut
+from api.schemas import (
+    DailyLogResponseOut,
+    IntakeLogCreatePayload,
+    IntakeLogOut,
+    WeeklyDigestOut,
+)
 from api.services.scoring import compute_daily_budget
 
 router = APIRouter(prefix="/api/log", tags=["intake-log"])
@@ -16,6 +21,20 @@ router = APIRouter(prefix="/api/log", tags=["intake-log"])
 
 def _today_key() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _budget_for_user(user: User) -> dict[str, float]:
+    return compute_daily_budget(
+        weight_kg=user.weight_kg,
+        height_cm=user.height_cm,
+        gender=user.gender,
+        fitness_goal=user.fitness_goal,
+        medical_conditions=list(user.medical_conditions_json or []),
+        age=getattr(user, "age", None),
+        activity_level=getattr(user, "activity_level", "lightly_active") or "lightly_active",
+        daily_calorie_override=getattr(user, "daily_calorie_override", None),
+        water_target_l=getattr(user, "water_target_l", None),
+    )
 
 
 def _entry_to_out(entry: IntakeLogEntry) -> IntakeLogOut:
@@ -32,6 +51,71 @@ def _entry_to_out(entry: IntakeLogEntry) -> IntakeLogOut:
         sat_fat_g=round(entry.sat_fat_g, 1),
         fibre_g=round(entry.fibre_g, 1),
         logged_at=entry.logged_at,
+    )
+
+
+@router.get("/summary/weekly", response_model=WeeklyDigestOut)
+def get_weekly_digest(
+    end_day: str = Query(default="", pattern=r"^(\d{4}-\d{2}-\d{2})?$"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> WeeklyDigestOut:
+    """Return 7-day intake averages and scan verdict counts ending on end_day (client local date)."""
+    try:
+        anchor = datetime.strptime(end_day, "%Y-%m-%d").replace(tzinfo=timezone.utc) if end_day else datetime.now(timezone.utc)
+    except ValueError:
+        anchor = datetime.now(timezone.utc)
+
+    day_keys = [(anchor - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(6, -1, -1)]
+    entries = db.scalars(
+        select(IntakeLogEntry).where(
+            IntakeLogEntry.user_id == current_user.id,
+            IntakeLogEntry.day_key.in_(day_keys),
+        )
+    ).all()
+
+    by_day: dict[str, dict[str, float]] = {
+        k: {"calories_kcal": 0.0, "protein_g": 0.0, "sugars_g": 0.0, "sodium_mg": 0.0}
+        for k in day_keys
+    }
+    for e in entries:
+        if e.day_key in by_day:
+            by_day[e.day_key]["calories_kcal"] += e.calories_kcal
+            by_day[e.day_key]["protein_g"] += e.protein_g
+            by_day[e.day_key]["sugars_g"] += e.sugars_g
+            by_day[e.day_key]["sodium_mg"] += e.sodium_mg
+
+    days_out = [
+        {"day_key": k, **{m: round(v, 1) for m, v in by_day[k].items()}}
+        for k in day_keys
+    ]
+    logged_days = [d for d in days_out if d["calories_kcal"] > 0 or d["protein_g"] > 0]
+    denom = len(logged_days) or 1
+    averages = {
+        m: round(sum(d[m] for d in logged_days) / denom, 1)
+        for m in ("calories_kcal", "protein_g", "sugars_g", "sodium_mg")
+    }
+
+    week_start = anchor - timedelta(days=6)
+    recent_scans = db.scalars(
+        select(Scan).where(Scan.user_id == current_user.id, Scan.created_at >= week_start)
+    ).all()
+    verdicts = {"Safe": 0, "Limit": 0, "Avoid": 0}
+    scores: list[int] = []
+    for s in recent_scans:
+        v = (s.health_report_json or {}).get("verdict")
+        if v in verdicts:
+            verdicts[v] += 1
+        if s.score_numeric is not None:
+            scores.append(s.score_numeric)
+
+    return WeeklyDigestOut(
+        days=days_out,
+        averages=averages,
+        scan_verdicts=verdicts,
+        total_scans_7d=len(recent_scans),
+        avg_score_7d=round(sum(scores) / len(scores), 1) if scores else None,
+        budget=_budget_for_user(current_user),
     )
 
 
@@ -57,18 +141,11 @@ def get_daily_log(
         "sat_fat_g": round(sum(e.sat_fat_g for e in entries), 1),
         "fibre_g": round(sum(e.fibre_g for e in entries), 1),
     }
-    budget = compute_daily_budget(
-        weight_kg=current_user.weight_kg,
-        height_cm=current_user.height_cm,
-        gender=current_user.gender,
-        fitness_goal=current_user.fitness_goal,
-        medical_conditions=list(current_user.medical_conditions_json or []),
-    )
     return DailyLogResponseOut(
         day_key=day_key,
         entries=[_entry_to_out(e) for e in entries],
         totals=totals,
-        budget=budget,
+        budget=_budget_for_user(current_user),
     )
 
 

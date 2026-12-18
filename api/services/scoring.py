@@ -252,55 +252,104 @@ def calculate_nutrition_score(
     }
 
 
+ACTIVITY_MULTIPLIERS: dict[str, float] = {
+    "sedentary": 1.2,
+    "lightly_active": 1.375,
+    "moderately_active": 1.55,
+    "very_active": 1.725,
+    "athlete": 1.9,
+}
+
+
 def compute_daily_budget(
     weight_kg: float | None = None,
     height_cm: float | None = None,
     gender: str = "prefer_not_to_say",
     fitness_goal: str = "general_wellness",
     medical_conditions: list[str] | None = None,
+    age: int | None = None,
+    activity_level: str = "lightly_active",
+    daily_calorie_override: int | None = None,
+    water_target_l: float | None = None,
 ) -> dict[str, float]:
-    """Compute pragmatic daily reference targets tailored to body metrics, goal, and conditions."""
+    """Compute daily reference targets using real Mifflin-St Jeor (when age/height/weight given),
+    activity level, fitness goal, and medical conditions."""
     conds = [c.lower() for c in (medical_conditions or [])]
     goal = (fitness_goal or "general_wellness").lower()
+    act_mult = ACTIVITY_MULTIPLIERS.get((activity_level or "lightly_active").lower(), 1.375)
+    effective_age = age if (age and 1 <= age <= 120) else 30
 
-    if weight_kg and height_cm:
-        # Neutral baseline assuming adult ~30y, lightly active (1.375)
+    if daily_calorie_override and 800 <= daily_calorie_override <= 8000:
+        tdee = float(daily_calorie_override)
+        calories = tdee
+    elif weight_kg and height_cm:
         sex_offset = 5 if gender == "male" else (-161 if gender == "female" else -78)
-        bmr = 10 * weight_kg + 6.25 * height_cm - 5 * 30 + sex_offset
-        tdee = bmr * 1.375
+        bmr = 10 * weight_kg + 6.25 * height_cm - 5 * effective_age + sex_offset
+        tdee = bmr * act_mult
+        if "fat_loss" in goal or "loss" in goal:
+            calories = max(1250.0, tdee - 350.0)
+        elif "muscle" in goal or "gym" in goal:
+            calories = tdee + 250.0
+        elif "endurance" in goal:
+            calories = tdee + 200.0
+        else:
+            calories = tdee
     else:
         tdee = 2000.0 if gender != "male" else 2300.0
+        calories = tdee
+        if "fat_loss" in goal or "loss" in goal:
+            calories = max(1350.0, tdee - 300.0)
+        elif "muscle" in goal or "gym" in goal:
+            calories = tdee + 200.0
 
-    if "fat_loss" in goal or "loss" in goal:
-        calories = max(1350.0, tdee - 350.0)
+    is_child = any("child" in c or "toddler" in c for c in conds) or (age is not None and age < 13)
+    is_pregnancy = any("pregnan" in c or "breastfeed" in c for c in conds)
+
+    if is_child:
+        calories = min(calories, 1600.0)
+        protein_g = (weight_kg or 25.0) * 1.1
+    elif "fat_loss" in goal or "loss" in goal:
         protein_g = (weight_kg or 68.0) * 1.6
     elif "muscle" in goal or "gym" in goal:
-        calories = tdee + 250.0
         protein_g = (weight_kg or 72.0) * 1.8
     elif "endurance" in goal:
-        calories = tdee + 200.0
         protein_g = (weight_kg or 70.0) * 1.4
+    elif is_pregnancy:
+        calories = calories + 250.0 if not daily_calorie_override else calories
+        protein_g = max(70.0, (weight_kg or 62.0) * 1.2)
     else:
-        calories = tdee
         protein_g = (weight_kg or 68.0) * 1.0
 
+    # Kidney CKD lowers protein ceiling unless supervised
+    if any("kidney care" in c or "ckd" in c for c in conds):
+        protein_g = min(protein_g, (weight_kg or 68.0) * 0.85)
+
     sugars_g = 35.0
-    if any("diabet" in c or "pcod" in c or "pcos" in c for c in conds):
+    if is_child:
+        sugars_g = 20.0
+    elif any("diabet" in c or "pcod" in c or "pcos" in c or "insulin" in c or "triglycerid" in c or "metabolic" in c for c in conds):
         sugars_g = 25.0
 
     sodium_mg = 2300.0
-    if any("hypertension" in c or "blood pressure" in c or "kidney" in c for c in conds):
+    if is_child:
+        sodium_mg = 1500.0
+    elif any("hypertension" in c or "high bp" in c or "kidney" in c or "heart disease" in c for c in conds):
         sodium_mg = 1500.0
 
     sat_fat_g = 20.0
-    if any("cholesterol" in c or "heart" in c or "fatty liver" in c for c in conds):
+    if any("cholesterol" in c or "heart" in c or "fatty liver" in c or "gallbladder" in c or "triglycerid" in c for c in conds):
         sat_fat_g = 15.0
+
+    fibre_g = 18.0 if is_child else 28.0
+    if any("constipat" in c or "cholesterol" in c or "diabet" in c for c in conds) and not is_child:
+        fibre_g = 32.0
 
     return {
         "calories_kcal": round(calories),
-        "protein_g": round(max(45.0, protein_g), 1),
+        "protein_g": round(max(25.0 if is_child else 45.0, protein_g), 1),
         "sugars_g": round(sugars_g, 1),
         "sodium_mg": round(sodium_mg),
         "sat_fat_g": round(sat_fat_g, 1),
-        "fibre_g": 28.0,
+        "fibre_g": round(fibre_g, 1),
+        "water_l": round(water_target_l or (1.5 if is_child else (weight_kg * 0.033 if weight_kg else 2.5)), 1),
     }

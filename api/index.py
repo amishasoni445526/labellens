@@ -13,6 +13,7 @@ from api.routers.ingredients import router as ingredients_router
 from api.routers.intake import router as intake_router
 from api.routers.ocr import router as ocr_router
 from api.routers.scans import router as scans_router
+from api.services.open_food_facts import close_off_client
 
 settings = get_settings()
 
@@ -22,13 +23,16 @@ async def lifespan(_app: FastAPI):
     settings.validate_production_secrets()
     if is_sqlite:
         init_db()
-    yield
+    try:
+        yield
+    finally:
+        await close_off_client()
 
 
 app = FastAPI(
     title="LabelLens API",
-    version="0.2.0",
-    description="Deterministic nutrition scoring, allergen & dietary checks, personalized health verdicts, daily intake tracking, and knowledge caching.",
+    version="0.3.0",
+    description="Deterministic nutrition scoring, 35+ condition rules, Claim Buster, daily intake digest, family profiles, and shopping links.",
     lifespan=lifespan,
 )
 

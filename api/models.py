@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 import uuid
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.database import Base
@@ -24,9 +24,18 @@ class User(Base):
     username: Mapped[str | None] = mapped_column(String(50), unique=True, index=True, nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     gender: Mapped[str] = mapped_column(String(32), nullable=False, default="prefer_not_to_say")
+    age: Mapped[int | None] = mapped_column(Integer, nullable=True)
     weight_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
     height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target_weight_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
+    activity_level: Mapped[str] = mapped_column(String(32), nullable=False, default="lightly_active")
     fitness_goal: Mapped[str] = mapped_column(String(60), nullable=False, default="general_wellness")
+    daily_calorie_override: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stress_level: Mapped[str] = mapped_column(String(20), nullable=False, default="moderate")
+    sleep_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
+    water_target_l: Mapped[float | None] = mapped_column(Float, nullable=True)
+    medications: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    preferred_language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
     medical_conditions_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     dietary_preferences_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     custom_avoid_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
@@ -54,9 +63,11 @@ class FamilyProfile(Base):
     name: Mapped[str] = mapped_column(String(80), nullable=False)
     relationship_label: Mapped[str] = mapped_column(String(40), nullable=False, default="Family")
     gender: Mapped[str] = mapped_column(String(32), nullable=False, default="prefer_not_to_say")
+    age: Mapped[int | None] = mapped_column(Integer, nullable=True)
     weight_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
     height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
     fitness_goal: Mapped[str] = mapped_column(String(60), nullable=False, default="general_wellness")
+    medications: Mapped[str] = mapped_column(Text, nullable=False, default="")
     medical_conditions_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     dietary_preferences_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     custom_avoid_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
@@ -75,6 +86,7 @@ class Scan(Base):
     )
     product_name: Mapped[str] = mapped_column(String(200), nullable=False, default="Packaged Food Product")
     product_category: Mapped[str] = mapped_column(String(32), nullable=False, default="general")
+    barcode: Mapped[str | None] = mapped_column(String(20), index=True, nullable=True)
     image_url: Mapped[str] = mapped_column(Text, nullable=False, default="")
     raw_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     ocr_confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
@@ -117,6 +129,9 @@ class ScanIngredient(Base):
 
 class IntakeLogEntry(Base):
     __tablename__ = "intake_logs"
+    __table_args__ = (
+        Index("ix_intake_logs_user_day", "user_id", "day_key"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     user_id: Mapped[str] = mapped_column(

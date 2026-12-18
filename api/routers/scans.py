@@ -1,13 +1,14 @@
-"""Scan creation, guest quick scan, Blob cleanup, scoring, allergens, edit, Q&A, history & compare."""
+"""Scan creation, guest quick scan, Claim Buster, batched compare, CSV-safe export, Q&A & edit."""
 
 import csv
 from io import StringIO
 import json
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer, selectinload
 
 from api.auth import get_current_user
 from api.config import get_settings
@@ -16,12 +17,14 @@ from api.models import FamilyProfile, IngredientKnowledge, Scan, ScanIngredient,
 from api.rate_limit import client_identifier, enforce_rate_limit
 from api.schemas import (
     AllergenHit,
+    ClaimCheckOut,
     CompareResponseOut,
     CustomHealthReportOut,
     FamilyVerdictOut,
     IngredientExplanationOut,
     NutritionInput,
     ScanAskPayload,
+    ScanClaimCheckPayload,
     ScanCreatePayload,
     ScanDetailOut,
     ScanSummaryOut,
@@ -29,6 +32,7 @@ from api.schemas import (
 )
 from api.services.allergens import analyze_dietary_and_processing, detect_allergens
 from api.services.blob_storage import delete_blob_image, validate_and_upload_image
+from api.services.claim_buster import check_front_of_pack_claims
 from api.services.health_advisor import (
     answer_product_question,
     build_shopping_links,
@@ -43,17 +47,48 @@ DISCLAIMER_TEXT = "Informational only, not medical advice. Always verify packagi
 router = APIRouter(prefix="/api/scans", tags=["scans"])
 
 
-def _resolve_ingredients(db: Session, raw_ingredients: list[str]) -> tuple[list[IngredientExplanationOut], list[str]]:
-    """Resolve ingredient explanations from Postgres cache first, then seed dictionary."""
+def _csv_safe(val: object) -> str:
+    """Neutralize spreadsheet formula injection when exporting CSV files."""
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{s}"
+    return s
+
+
+def _user_budget(user: User | None) -> dict[str, float]:
+    if not user:
+        return compute_daily_budget()
+    return compute_daily_budget(
+        weight_kg=user.weight_kg,
+        height_cm=user.height_cm,
+        gender=user.gender,
+        fitness_goal=user.fitness_goal,
+        medical_conditions=list(user.medical_conditions_json or []),
+        age=getattr(user, "age", None),
+        activity_level=getattr(user, "activity_level", "lightly_active") or "lightly_active",
+        daily_calorie_override=getattr(user, "daily_calorie_override", None),
+        water_target_l=getattr(user, "water_target_l", None),
+    )
+
+
+def _resolve_ingredients(
+    db: Session,
+    raw_ingredients: list[str],
+    prefetched_cache: dict[str, IngredientKnowledge] | None = None,
+) -> tuple[list[IngredientExplanationOut], list[str]]:
+    """Resolve ingredient explanations using prefetched cache/DB first, then compiled seed dictionary."""
     normalized_pairs = [(raw, normalize_ingredient_name(raw)) for raw in raw_ingredients if raw.strip()]
     norm_keys = list({norm for _, norm in normalized_pairs})
 
-    cached_rows: dict[str, IngredientKnowledge] = {}
-    if norm_keys:
-        rows = db.scalars(
-            select(IngredientKnowledge).where(IngredientKnowledge.normalized_name.in_(norm_keys))
-        ).all()
-        cached_rows = {row.normalized_name: row for row in rows}
+    if prefetched_cache is not None:
+        cached_rows = prefetched_cache
+    else:
+        cached_rows = {}
+        if norm_keys:
+            rows = db.scalars(
+                select(IngredientKnowledge).where(IngredientKnowledge.normalized_name.in_(norm_keys))
+            ).all()
+            cached_rows = {row.normalized_name: row for row in rows}
 
     explanations: list[IngredientExplanationOut] = []
     unknown: list[str] = []
@@ -109,18 +144,14 @@ def _resolve_ingredients(db: Session, raw_ingredients: list[str]) -> tuple[list[
 
 
 def _compute_family_verdicts(
-    db: Session,
+    profiles: list[FamilyProfile],
     user: User,
     product_name: str,
     ingredients: list[str],
     score_result: dict,
     allergens: list[AllergenHit],
+    serving_size: str,
 ) -> list[FamilyVerdictOut]:
-    profiles = db.scalars(
-        select(FamilyProfile)
-        .where(FamilyProfile.user_id == user.id)
-        .order_by(FamilyProfile.created_at.asc())
-    ).all()
     if not profiles:
         return []
 
@@ -129,9 +160,11 @@ def _compute_family_verdicts(
         override = {
             "name": fp.name,
             "gender": fp.gender,
+            "age": getattr(fp, "age", None),
             "weight_kg": fp.weight_kg,
             "height_cm": fp.height_cm,
             "fitness_goal": fp.fitness_goal,
+            "medications": getattr(fp, "medications", "") or "",
             "medical_conditions": list(fp.medical_conditions_json or []),
             "dietary_preferences": list(fp.dietary_preferences_json or []),
             "custom_avoid_ingredients": list(fp.custom_avoid_json or []),
@@ -145,6 +178,7 @@ def _compute_family_verdicts(
             allergens=allergens,
             profile_override=override,
             use_ai=False,
+            serving_size=serving_size,
         )
         verdicts.append(
             FamilyVerdictOut(
@@ -160,67 +194,92 @@ def _compute_family_verdicts(
     return verdicts
 
 
-def _scan_to_detail(db: Session, scan: Scan, user: User | None = None) -> ScanDetailOut:
-    raw_ingredients = [item.raw_name for item in scan.ingredients]
-    explanations, unknown = _resolve_ingredients(db, raw_ingredients)
-    allergens = [AllergenHit(**hit) for hit in (scan.allergens_json or [])]
-    off_meta = dict(scan.off_meta_json or {})
-    off_tags = off_meta.get("ingredients_analysis_tags") or []
-    dietary_analysis = analyze_dietary_and_processing(
-        raw_ingredients, raw_text=scan.raw_text, off_tags=off_tags
-    )
+def _scans_to_details(db: Session, scans: list[Scan], user: User) -> list[ScanDetailOut]:
+    """Batch-resolve IngredientKnowledge & FamilyProfiles once for all scans (eliminates N+1)."""
+    if not scans:
+        return []
 
-    owner = user or scan.user
-    daily_budget = compute_daily_budget(
-        weight_kg=owner.weight_kg if owner else None,
-        height_cm=owner.height_cm if owner else None,
-        gender=owner.gender if owner else "prefer_not_to_say",
-        fitness_goal=owner.fitness_goal if owner else "general_wellness",
-        medical_conditions=list(owner.medical_conditions_json or []) if owner else [],
-    )
-    report_is_personalized = bool((scan.health_report_json or {}).get("is_personalized", True))
-    family_verdicts = (
-        _compute_family_verdicts(
-            db,
-            owner,
-            scan.product_name,
-            raw_ingredients,
-            scan.score_breakdown_json or {},
-            allergens,
+    all_norm_keys: set[str] = set()
+    for scan in scans:
+        for item in scan.ingredients:
+            all_norm_keys.add(normalize_ingredient_name(item.raw_name))
+
+    cached_rows: dict[str, IngredientKnowledge] = {}
+    if all_norm_keys:
+        rows = db.scalars(
+            select(IngredientKnowledge).where(IngredientKnowledge.normalized_name.in_(list(all_norm_keys)))
+        ).all()
+        cached_rows = {row.normalized_name: row for row in rows}
+
+    family_profiles = db.scalars(
+        select(FamilyProfile)
+        .where(FamilyProfile.user_id == user.id)
+        .order_by(FamilyProfile.created_at.asc())
+    ).all()
+    daily_budget = _user_budget(user)
+
+    details: list[ScanDetailOut] = []
+    for scan in scans:
+        raw_ingredients = [item.raw_name for item in scan.ingredients]
+        explanations, unknown = _resolve_ingredients(db, raw_ingredients, prefetched_cache=cached_rows)
+        allergens = [AllergenHit(**hit) for hit in (scan.allergens_json or [])]
+        off_meta = dict(scan.off_meta_json or {})
+        off_tags = off_meta.get("ingredients_analysis_tags") or []
+        dietary_analysis = analyze_dietary_and_processing(
+            raw_ingredients, raw_text=scan.raw_text, off_tags=off_tags
         )
-        if owner and report_is_personalized
-        else []
-    )
+        report_is_personalized = bool((scan.health_report_json or {}).get("is_personalized", True))
+        family_verdicts = (
+            _compute_family_verdicts(
+                family_profiles,
+                user,
+                scan.product_name,
+                raw_ingredients,
+                scan.score_breakdown_json or {},
+                allergens,
+                scan.serving_size,
+            )
+            if report_is_personalized
+            else []
+        )
+        details.append(
+            ScanDetailOut(
+                id=scan.id,
+                product_name=scan.product_name,
+                product_category=scan.product_category or "general",
+                barcode=scan.barcode,
+                image_url=scan.image_url,
+                raw_text=scan.raw_text,
+                ocr_confidence=scan.ocr_confidence,
+                serving_size=scan.serving_size,
+                nutrition=scan.nutrition_json or {},
+                score_numeric=scan.score_numeric,
+                score_grade=scan.score_grade,
+                score_breakdown=scan.score_breakdown_json or {},
+                allergens=allergens,
+                ingredients=explanations,
+                unknown_ingredients=unknown,
+                health_report=(
+                    CustomHealthReportOut(**scan.health_report_json)
+                    if scan.health_report_json
+                    else None
+                ),
+                off_meta=off_meta,
+                dietary_analysis=dietary_analysis,
+                family_verdicts=family_verdicts,
+                daily_budget=daily_budget,
+                is_favorite=bool(scan.is_favorite),
+                tags=list(scan.tags_json or []),
+                disclaimer=DISCLAIMER_TEXT,
+                created_at=scan.created_at,
+            )
+        )
+    return details
 
-    return ScanDetailOut(
-        id=scan.id,
-        product_name=scan.product_name,
-        product_category=scan.product_category or "general",
-        image_url=scan.image_url,
-        raw_text=scan.raw_text,
-        ocr_confidence=scan.ocr_confidence,
-        serving_size=scan.serving_size,
-        nutrition=scan.nutrition_json or {},
-        score_numeric=scan.score_numeric,
-        score_grade=scan.score_grade,
-        score_breakdown=scan.score_breakdown_json or {},
-        allergens=allergens,
-        ingredients=explanations,
-        unknown_ingredients=unknown,
-        health_report=(
-            CustomHealthReportOut(**scan.health_report_json)
-            if scan.health_report_json
-            else None
-        ),
-        off_meta=off_meta,
-        dietary_analysis=dietary_analysis,
-        family_verdicts=family_verdicts,
-        daily_budget=daily_budget,
-        is_favorite=bool(scan.is_favorite),
-        tags=list(scan.tags_json or []),
-        disclaimer=DISCLAIMER_TEXT,
-        created_at=scan.created_at,
-    )
+
+def _scan_to_detail(db: Session, scan: Scan, user: User | None = None) -> ScanDetailOut:
+    owner = user or scan.user
+    return _scans_to_details(db, [scan], owner)[0]
 
 
 @router.post("/quick", response_model=ScanDetailOut)
@@ -255,6 +314,7 @@ def quick_guest_scan(
         score_result=score_result,
         allergens=allergens,
         use_ai=False,
+        serving_size=parsed.serving_size.strip(),
     )
     explanations, unknown = _resolve_ingredients(db, parsed.ingredients)
     off_tags = (parsed.off_meta or {}).get("ingredients_analysis_tags") or []
@@ -266,6 +326,7 @@ def quick_guest_scan(
         id="guest-preview",
         product_name=parsed.product_name.strip(),
         product_category=parsed.product_category,
+        barcode=parsed.barcode or (parsed.off_meta or {}).get("barcode") or None,
         image_url=parsed.product_image_url if parsed.product_image_url.startswith("http") else "",
         raw_text=parsed.raw_text,
         ocr_confidence=parsed.ocr_confidence,
@@ -297,7 +358,7 @@ async def create_scan(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScanDetailOut:
-    """Validate uploaded label image + extracted OCR/barcode data, compute score & allergens, and persist."""
+    """Validate uploaded label image + data in threadpool, compute score & allergens, and persist."""
     settings = get_settings()
     enforce_rate_limit(
         db,
@@ -317,7 +378,7 @@ async def create_scan(
     image_url = ""
     if image is not None:
         raw_bytes = await image.read()
-        image_url = validate_and_upload_image(raw_bytes, image.filename)
+        image_url = await run_in_threadpool(validate_and_upload_image, raw_bytes, image.filename)
     elif parsed.product_image_url and parsed.product_image_url.startswith(("https://", "http://")):
         image_url = parsed.product_image_url.strip()[:1000]
 
@@ -330,22 +391,27 @@ async def create_scan(
         extra_ai_allergens=parsed.extra_ai_allergens,
         custom_avoid_terms=list(current_user.custom_avoid_json or []) if parsed.use_personalized_health else (),
     )
-    health_report = generate_custom_health_report(
-        user=current_user,
-        product_name=parsed.product_name.strip(),
-        ingredients=parsed.ingredients,
-        score_result=score_result,
-        allergens=allergens,
-        use_personalized=parsed.use_personalized_health,
-        serving_size=parsed.serving_size.strip(),
+    health_report = await run_in_threadpool(
+        generate_custom_health_report,
+        current_user,
+        parsed.product_name.strip(),
+        parsed.ingredients,
+        score_result,
+        allergens,
+        None,
+        True,
+        parsed.use_personalized_health,
+        parsed.serving_size.strip(),
     )
 
+    barcode_val = (parsed.barcode or (parsed.off_meta or {}).get("barcode") or "").strip()[:20] or None
     clean_tags = list(dict.fromkeys([t.strip() for t in parsed.tags if t.strip()]))[:15]
 
     scan = Scan(
         user_id=current_user.id,
         product_name=parsed.product_name.strip(),
         product_category=parsed.product_category,
+        barcode=barcode_val,
         image_url=image_url,
         raw_text=parsed.raw_text,
         ocr_confidence=parsed.ocr_confidence,
@@ -388,22 +454,33 @@ def list_scans(
     q: str = Query(default="", max_length=100),
     grade: str = Query(default="", max_length=4),
     verdict: str = Query(default="", max_length=16),
+    barcode: str = Query(default="", max_length=20),
     favorites_only: bool = Query(default=False),
     tag: str = Query(default="", max_length=40),
     allergen_free: str = Query(default="", max_length=40),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ScanSummaryOut]:
-    """List past scans belonging to the authenticated user with search & filter support."""
+    """List past scans with SQL-level filtering where possible and deferred raw_text."""
+    q_lower = q.strip().lower()
     query_stmt = select(Scan).where(Scan.user_id == current_user.id)
+    if not q_lower:
+        query_stmt = query_stmt.options(defer(Scan.raw_text))
     if favorites_only:
         query_stmt = query_stmt.where(Scan.is_favorite.is_(True))
     if grade.strip():
         query_stmt = query_stmt.where(Scan.score_grade == grade.strip().upper())
+    if barcode.strip():
+        query_stmt = query_stmt.where(Scan.barcode == barcode.strip())
 
-    scans = db.scalars(query_stmt.order_by(Scan.created_at.desc())).all()
+    # Push simple SQL pagination when no post-JSON filters are active
+    needs_python_filter = bool(q_lower or verdict.strip() or tag.strip() or allergen_free.strip())
+    query_stmt = query_stmt.order_by(Scan.created_at.desc())
+    if not needs_python_filter:
+        query_stmt = query_stmt.offset(offset).limit(limit)
 
-    q_lower = q.strip().lower()
+    scans = db.scalars(query_stmt).all()
+
     verdict_lower = verdict.strip().lower()
     tag_lower = tag.strip().lower()
     allergen_lower = allergen_free.strip().lower()
@@ -431,6 +508,7 @@ def list_scans(
                 id=s.id,
                 product_name=s.product_name,
                 product_category=s.product_category or "general",
+                barcode=s.barcode,
                 image_url=s.image_url,
                 score_numeric=s.score_numeric,
                 score_grade=s.score_grade,
@@ -444,7 +522,7 @@ def list_scans(
             )
         )
 
-    return results[offset : offset + limit]
+    return results[offset : offset + limit] if needs_python_filter else results
 
 
 @router.get("/export/csv")
@@ -452,14 +530,14 @@ def export_scans_csv(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Export all of the authenticated user's scans as a downloadable CSV file."""
+    """Export all scans as CSV with spreadsheet formula-injection neutralization."""
     scans = db.scalars(
         select(Scan).where(Scan.user_id == current_user.id).order_by(Scan.created_at.desc())
     ).all()
     buf = StringIO()
     writer = csv.writer(buf)
     writer.writerow([
-        "Date", "Product Name", "Category", "Grade", "Score", "Verdict",
+        "Date", "Product Name", "Barcode", "Category", "Grade", "Score", "Verdict",
         "Serving Size", "Energy kJ/100g", "Sugars g/100g", "Sat Fat g/100g",
         "Salt g/100g", "Fibre g/100g", "Protein g/100g", "Allergens", "Favorite",
     ])
@@ -467,20 +545,21 @@ def export_scans_csv(
         per100 = (s.score_breakdown_json or {}).get("per_100g") or {}
         allergens = ", ".join(h.get("allergen", "") for h in (s.allergens_json or []))
         writer.writerow([
-            s.created_at.strftime("%Y-%m-%d"),
-            s.product_name,
-            s.product_category or "general",
-            s.score_grade,
+            _csv_safe(s.created_at.strftime("%Y-%m-%d")),
+            _csv_safe(s.product_name),
+            _csv_safe(s.barcode or ""),
+            _csv_safe(s.product_category or "general"),
+            _csv_safe(s.score_grade),
             "" if s.score_numeric is None else s.score_numeric,
-            (s.health_report_json or {}).get("verdict", ""),
-            s.serving_size,
+            _csv_safe((s.health_report_json or {}).get("verdict", "")),
+            _csv_safe(s.serving_size),
             per100.get("energy_kj", ""),
             per100.get("sugars_g", ""),
             per100.get("saturated_fat_g", ""),
             per100.get("salt_g", ""),
             per100.get("fibre_g", ""),
             per100.get("protein_g", ""),
-            allergens,
+            _csv_safe(allergens),
             "Yes" if s.is_favorite else "No",
         ])
 
@@ -497,7 +576,7 @@ def compare_scans(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> CompareResponseOut:
-    """Return 2 to 3 user-owned scans for side-by-side comparison."""
+    """Return 2 to 3 user-owned scans for side-by-side comparison (eager-loaded, zero N+1)."""
     scan_ids = list(dict.fromkeys([s.strip() for s in ids.split(",") if s.strip()]))
     if len(scan_ids) < 2 or len(scan_ids) > 3:
         raise HTTPException(
@@ -506,7 +585,9 @@ def compare_scans(
         )
 
     rows = db.scalars(
-        select(Scan).where(Scan.user_id == current_user.id, Scan.id.in_(scan_ids))
+        select(Scan)
+        .options(selectinload(Scan.ingredients))
+        .where(Scan.user_id == current_user.id, Scan.id.in_(scan_ids))
     ).all()
     by_id = {row.id: row for row in rows}
     if len(by_id) != len(scan_ids):
@@ -515,9 +596,8 @@ def compare_scans(
             detail="One or more scans were not found for your account.",
         )
 
-    return CompareResponseOut(
-        scans=[_scan_to_detail(db, by_id[sid], current_user) for sid in scan_ids]
-    )
+    ordered = [by_id[sid] for sid in scan_ids]
+    return CompareResponseOut(scans=_scans_to_details(db, ordered, current_user))
 
 
 @router.get("/{scan_id}", response_model=ScanDetailOut)
@@ -526,9 +606,10 @@ def get_scan(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScanDetailOut:
-    """Get full details for a single scan owned by the current user."""
     scan = db.scalar(
-        select(Scan).where(Scan.id == scan_id, Scan.user_id == current_user.id)
+        select(Scan)
+        .options(selectinload(Scan.ingredients))
+        .where(Scan.id == scan_id, Scan.user_id == current_user.id)
     )
     if not scan:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found.")
@@ -542,9 +623,11 @@ def update_scan(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ScanDetailOut:
-    """Edit scan fields, toggle favorite/tags, or re-run health report for the current user profile."""
+    """Edit scan fields (including nutrition), toggle favorite/tags, or re-run health report."""
     scan = db.scalar(
-        select(Scan).where(Scan.id == scan_id, Scan.user_id == current_user.id)
+        select(Scan)
+        .options(selectinload(Scan.ingredients))
+        .where(Scan.id == scan_id, Scan.user_id == current_user.id)
     )
     if not scan:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found.")
@@ -624,6 +707,30 @@ def update_scan(
     return _scan_to_detail(db, scan, current_user)
 
 
+@router.post("/{scan_id}/claims", response_model=list[ClaimCheckOut])
+def bust_claims(
+    scan_id: str,
+    body: ScanClaimCheckPayload,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ClaimCheckOut]:
+    """Fact-check front-of-pack marketing claims against actual label data."""
+    scan = db.scalar(
+        select(Scan)
+        .options(selectinload(Scan.ingredients))
+        .where(Scan.id == scan_id, Scan.user_id == current_user.id)
+    )
+    if not scan:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found.")
+    checks = check_front_of_pack_claims(
+        claims=body.claims,
+        ingredients=[i.raw_name for i in scan.ingredients],
+        score_breakdown=scan.score_breakdown_json or {},
+        raw_text=scan.raw_text or "",
+    )
+    return [ClaimCheckOut(**item) for item in checks]
+
+
 @router.get("/{scan_id}/alternatives")
 async def get_scan_alternatives(
     scan_id: str,
@@ -631,9 +738,7 @@ async def get_scan_alternatives(
     db: Session = Depends(get_db),
 ) -> dict:
     """Fetch higher-scoring alternatives filtered for the user's profile, with shopping search links."""
-    scan = db.scalar(
-        select(Scan).where(Scan.id == scan_id, Scan.user_id == current_user.id)
-    )
+    scan = db.scalar(select(Scan).where(Scan.id == scan_id, Scan.user_id == current_user.id))
     if not scan:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found.")
     off_meta = scan.off_meta_json or {}
@@ -641,7 +746,7 @@ async def get_scan_alternatives(
     raw_alts = await find_better_alternatives(
         categories_tags=off_meta.get("categories_tags") or [],
         product_name=scan.product_name,
-        exclude_barcode=str(off_meta.get("barcode") or ""),
+        exclude_barcode=str(scan.barcode or off_meta.get("barcode") or ""),
         limit=10,
     )
 
@@ -654,7 +759,7 @@ async def get_scan_alternatives(
         itags = set(alt.get("ingredients_analysis_tags") or [])
         if any("celiac" in c or "gluten" in c for c in conditions) and any("gluten" in t or "wheat" in t for t in atags):
             continue
-        if any("lactose" in c for c in conditions) and any("milk" in t for t in atags):
+        if any("lactose" in c or "dairy" in c or "milk protein" in c for c in conditions) and any("milk" in t for t in atags):
             continue
         if any("nut" in c or "peanut" in c for c in conditions) and any("nut" in t or "peanut" in t for t in atags):
             continue
@@ -679,7 +784,6 @@ def ask_about_scan(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    """Answer a question about this specific scanned product grounded in its data & profile."""
     settings = get_settings()
     enforce_rate_limit(
         db,
@@ -688,7 +792,9 @@ def ask_about_scan(
         window_seconds=3600,
     )
     scan = db.scalar(
-        select(Scan).where(Scan.id == scan_id, Scan.user_id == current_user.id)
+        select(Scan)
+        .options(selectinload(Scan.ingredients))
+        .where(Scan.id == scan_id, Scan.user_id == current_user.id)
     )
     if not scan:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found.")
@@ -709,10 +815,7 @@ def delete_scan(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    """Delete a scan owned by the current user and best-effort delete its Blob image."""
-    scan = db.scalar(
-        select(Scan).where(Scan.id == scan_id, Scan.user_id == current_user.id)
-    )
+    scan = db.scalar(select(Scan).where(Scan.id == scan_id, Scan.user_id == current_user.id))
     if not scan:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found.")
     image_url = scan.image_url

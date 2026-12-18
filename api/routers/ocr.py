@@ -1,6 +1,7 @@
-"""Groq Vision OCR endpoint for packaged food label images."""
+"""Groq Vision OCR endpoint for packaged food label images (offloads blocking SDK call to threadpool)."""
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from api.config import get_settings
@@ -26,4 +27,4 @@ async def extract_label_ocr(
         window_seconds=3600,
     )
     image_bytes = await image.read()
-    return extract_label_with_groq(image_bytes)
+    return await run_in_threadpool(extract_label_with_groq, image_bytes)
