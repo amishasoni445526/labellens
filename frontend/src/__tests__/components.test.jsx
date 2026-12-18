@@ -6,6 +6,8 @@ import DisclaimerBanner from '../components/DisclaimerBanner';
 import CustomHealthReportCard from '../components/CustomHealthReportCard';
 import IngredientCard from '../components/IngredientCard';
 import PortionCalculatorCard from '../components/PortionCalculatorCard';
+import MedicalConditionPicker from '../components/MedicalConditionPicker';
+import { computeDraftScore, computeLiveBmi } from '../utils/dateAndScore';
 
 describe('UI Components', () => {
   it('renders ScoreBadge grade, score, and NOVA badge', () => {
@@ -146,5 +148,18 @@ describe('UI Components', () => {
     fireEvent.click(screen.getByText('100g'));
     expect(screen.getByText('400')).toBeInTheDocument(); // 100g = 400 kcal
     expect(screen.getByText(/2\.0 tsp/i)).toBeInTheDocument(); // 8g sugar = 2 tsp
+  });
+
+  it('filters 39+ conditions in MedicalConditionPicker and computes live BMI & draft score', () => {
+    let picked = '';
+    render(<MedicalConditionPicker selected={['PCOD / PCOS']} onToggle={(c) => { picked = c; }} />);
+    const input = screen.getByLabelText(/Search medical conditions/i);
+    fireEvent.change(input, { target: { value: 'gout' } });
+    fireEvent.click(screen.getByText('Gout / High Uric Acid'));
+    expect(picked).toBe('Gout / High Uric Acid');
+
+    expect(computeLiveBmi(70, 175)).toBe(22.9);
+    expect(computeDraftScore({}, '100g', 'general').grade).toBe('N/A');
+    expect(computeDraftScore({ energy_kcal: 370, sugars_g: 1, protein_g: 13, fibre_g: 10 }, '100g', 'general').grade).toBe('A');
   });
 });
