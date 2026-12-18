@@ -24,3 +24,29 @@ export const MEDICAL_CONDITIONS = [
   'Lactose Intolerance',
   'Nut / Peanut Allergy',
 ];
+
+export const DIETARY_PREFERENCES = [
+  { value: 'vegetarian', label: 'Vegetarian' },
+  { value: 'vegan', label: 'Vegan' },
+  { value: 'eggless', label: 'Eggless' },
+  { value: 'jain', label: 'Jain' },
+  { value: 'halal', label: 'Halal' },
+  { value: 'keto', label: 'Keto / Low-Carb' },
+  { value: 'palm_oil_free', label: 'Palm-Oil Free' },
+  { value: 'no_artificial_colours', label: 'No Artificial Colours' },
+];
+
+export const PRODUCT_CATEGORIES = [
+  { value: 'general', label: 'General Food' },
+  { value: 'beverage', label: 'Beverage / Drink' },
+  { value: 'oil_or_cheese', label: 'Oil / Butter / Cheese' },
+];
+
+export const QUICK_TAGS = [
+  'Breakfast',
+  'Snacks',
+  'Post-Workout',
+  'Beverage',
+  'Pantry',
+  'Kids',
+];
